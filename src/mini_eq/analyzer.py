@@ -47,6 +47,7 @@ ANALYZER_BAND_FREQUENCIES = (
 ANALYZER_BIN_COUNT = len(ANALYZER_BAND_FREQUENCIES)
 ANALYZER_DB_FLOOR = -100.0
 ANALYZER_INTERVAL_MS = 33
+ANALYZER_BACKGROUND_INTERVAL_MS = 100
 ANALYZER_FFT_WINDOW_SECONDS = 0.085
 ANALYZER_FFT_MIN_SIZE = 8192
 ANALYZER_FFT_MAX_SIZE = 32768
@@ -144,8 +145,9 @@ def spectrum_db_values_to_levels(db_values: tuple[float, ...] | list[float]) -> 
     return [normalize_spectrum_db(float(value)) for value in db_values]
 
 
-def analyzer_frame_count(sample_rate: float = SAMPLE_RATE) -> int:
-    return max(1, int(max(1.0, float(sample_rate)) * ANALYZER_INTERVAL_MS / 1000.0))
+def analyzer_frame_count(sample_rate: float = SAMPLE_RATE, *, background: bool = False) -> int:
+    interval = ANALYZER_BACKGROUND_INTERVAL_MS if background else ANALYZER_INTERVAL_MS
+    return max(1, int(max(1.0, float(sample_rate)) * interval / 1000.0))
 
 
 def next_power_of_two(value: int) -> int:
@@ -433,6 +435,7 @@ class OutputSpectrumAnalyzer:
         self.audio_blocks = deque(maxlen=ANALYZER_CAPTURE_QUEUE_BLOCKS)
         self.audio_blocks_ready = threading.Event()
         self.spectrum_enabled = True
+        self.spectrum_background = False
         self.sample_rate = SAMPLE_RATE
         self.response_speed = ANALYZER_RESPONSE_DEFAULT
 
@@ -443,8 +446,9 @@ class OutputSpectrumAnalyzer:
     def set_levels_callback(self, callback: Callable[[list[float]], None] | None) -> None:
         self.levels_callback = callback
 
-    def set_spectrum_enabled(self, enabled: bool) -> None:
+    def set_spectrum_enabled(self, enabled: bool, *, background: bool = False) -> None:
         # Display freeze does not interrupt integrated loudness measurement.
+        self.spectrum_background = background
         self.spectrum_enabled = bool(enabled)
 
     def set_loudness_callback(self, callback: Callable[[AnalyzerLoudnessSnapshot | None], None] | None) -> None:
@@ -652,7 +656,6 @@ class OutputSpectrumAnalyzer:
     def read_audio_levels(self) -> None:
         pending_samples = array("f")
         fft_samples = array("f")
-        fft_size = analyzer_fft_size(self.sample_rate)
         smoothed_powers: tuple[float, ...] = ()
         loudness_meter = None
         loudness_stopped = False
@@ -703,7 +706,14 @@ class OutputSpectrumAnalyzer:
                     continue
 
                 pending_samples.extend(stereo_f32le_bytes_to_mono_samples(left_payload, right_payload))
-                frame_count = analyzer_frame_count(self.sample_rate)
+                sample_rate = self.sample_rate
+                fft_size = analyzer_fft_size(sample_rate)
+                background = self.spectrum_background
+                frame_count = analyzer_frame_count(sample_rate, background=background)
+                if background:
+                    # A Hann window fades to zero at both ends. Overlap by at least
+                    # half a window so a short transient cannot fall between spectra.
+                    frame_count = min(frame_count, fft_size // 2)
 
                 while len(pending_samples) >= frame_count:
                     samples = pending_samples[:frame_count]
@@ -715,10 +725,10 @@ class OutputSpectrumAnalyzer:
 
                     band_powers = samples_to_log_band_powers(
                         fft_samples,
-                        sample_rate=self.sample_rate,
+                        sample_rate=sample_rate,
                         fft_size=fft_size,
                     )
-                    alpha = analyzer_smoothing_alpha(self.response_speed, len(samples), self.sample_rate)
+                    alpha = analyzer_smoothing_alpha(self.response_speed, len(samples), sample_rate)
                     smoothed_powers = smooth_power_values(smoothed_powers, band_powers, alpha)
                     levels = spectrum_db_values_to_levels(power_values_to_db_values(smoothed_powers))
                     callback = self.levels_callback

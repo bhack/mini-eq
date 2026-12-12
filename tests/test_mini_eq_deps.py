@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import sys
+import tomllib
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+from packaging.requirements import Requirement
+
 from tests._mini_eq_imports import import_mini_eq_module
+from tools import check_pipewire_gobject
 
 deps = import_mini_eq_module("deps")
 
@@ -91,90 +98,65 @@ def test_gi_repository_attribute_reports_missing_attribute(monkeypatch) -> None:
     assert check.detail == "GI namespace lacks Gtk.Button.set_can_shrink"
 
 
-def test_pipewire_gobject_check_requires_current_library_version(monkeypatch) -> None:
-    fake_pwg = SimpleNamespace(
-        get_library_version=lambda: "0.3.5",
-        Core=SimpleNamespace(set_pipewire_property=object(), sync=object()),
-        Device=SimpleNamespace(
-            enum_all_params=object(),
-            enum_params=object(),
-            enum_params_sync=object(),
-            new=object(),
-            subscribe_params=object(),
-            sync=object(),
-        ),
-        Link=SimpleNamespace(
-            get_state=object(),
-            new=object(),
-            sync=object(),
-        ),
-        Metadata=SimpleNamespace(sync=object()),
-        Node=SimpleNamespace(sync=object()),
-        Param=SimpleNamespace(new_props_controls=object()),
-        Registry=SimpleNamespace(sync=object()),
-        RouteInfo=SimpleNamespace(new_from_param=object()),
-        Stream=SimpleNamespace(set_pipewire_property=object()),
-    )
+def test_pipewire_gobject_minimum_matches_package_metadata() -> None:
+    with (Path(__file__).resolve().parents[1] / "pyproject.toml").open("rb") as file:
+        dependencies = tomllib.load(file)["project"]["dependencies"]
+    pwg = next(req for req in map(Requirement, dependencies) if req.name == "pipewire-gobject")
 
-    monkeypatch.setattr(
-        deps,
-        "check_python_import",
-        lambda _module, label, required, hint: deps.DependencyCheck(label, "ok", required, "shim ok", hint),
-    )
-    monkeypatch.setattr(
-        deps,
-        "check_gi_repository",
-        lambda _namespace, _version, label, required, hint: deps.DependencyCheck(label, "ok", required, "Pwg ok", hint),
-    )
-    monkeypatch.setattr(deps.importlib, "import_module", lambda _name: fake_pwg)
+    assert f">={deps.PWG_REQUIRED_VERSION}" in {str(spec) for spec in pwg.specifier}
+
+
+@pytest.fixture
+def fake_pwg(monkeypatch):
+    pwg = SimpleNamespace(init=lambda: None, get_library_version=lambda: "0.3.11")
+    for symbol in deps.PWG_REQUIRED_SYMBOLS:
+        group, name = symbol.split(".")
+        namespace = vars(pwg).setdefault(group, SimpleNamespace())
+        setattr(namespace, name, lambda *_args: object())
+
+    repository = SimpleNamespace(Pwg=pwg, GLib=SimpleNamespace(Variant=lambda *_args: object()))
+    monkeypatch.setitem(sys.modules, "pipewire_gobject", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "gi", SimpleNamespace(require_version=lambda *_args: None, repository=repository))
+    monkeypatch.setitem(sys.modules, "gi.repository", repository)
+    monkeypatch.setitem(sys.modules, "gi.repository.Pwg", pwg)
+    return pwg
+
+
+def test_pipewire_gobject_rejects_previous_version_even_with_all_symbols(fake_pwg, capsys) -> None:
+    fake_pwg.get_library_version = lambda: "0.3.10"
 
     check = deps.check_pipewire_gobject()
-
     assert not check.ok
-    assert "older than required 0.3.10" in check.detail
+    assert "older than required 0.3.11" in check.detail
+    assert check_pipewire_gobject.main([]) == 1
+    assert check.detail in capsys.readouterr().err
 
 
-def test_pipewire_gobject_check_requires_property_override_symbols(monkeypatch) -> None:
-    fake_pwg = SimpleNamespace(
-        get_library_version=lambda: "0.3.10",
-        Core=SimpleNamespace(),
-        Device=SimpleNamespace(
-            enum_all_params=object(),
-            enum_params=object(),
-            enum_params_sync=object(),
-            new=object(),
-            subscribe_params=object(),
-            sync=object(),
-        ),
-        Link=SimpleNamespace(
-            get_state=object(),
-            new=object(),
-            sync=object(),
-        ),
-        Metadata=SimpleNamespace(sync=object()),
-        Node=SimpleNamespace(sync=object()),
-        Param=SimpleNamespace(new_props_controls=object()),
-        Registry=SimpleNamespace(sync=object()),
-        RouteInfo=SimpleNamespace(new_from_param=object()),
-        Stream=SimpleNamespace(set_pipewire_property=object()),
-    )
+@pytest.mark.parametrize("version", ["0.3.11", "0.3.12"])
+def test_pipewire_gobject_accepts_compatible_versions(fake_pwg, version) -> None:
+    fake_pwg.get_library_version = lambda: version
 
-    monkeypatch.setattr(
-        deps,
-        "check_python_import",
-        lambda _module, label, required, hint: deps.DependencyCheck(label, "ok", required, "shim ok", hint),
-    )
-    monkeypatch.setattr(
-        deps,
-        "check_gi_repository",
-        lambda _namespace, _version, label, required, hint: deps.DependencyCheck(label, "ok", required, "Pwg ok", hint),
-    )
-    monkeypatch.setattr(deps.importlib, "import_module", lambda _name: fake_pwg)
+    assert deps.check_pipewire_gobject().ok
+    assert check_pipewire_gobject.main([]) == 0
+
+
+def test_pipewire_gobject_tool_still_checks_exact_flatpak_version(fake_pwg, capsys) -> None:
+    fake_pwg.get_library_version = lambda: "0.3.12"
+
+    assert check_pipewire_gobject.main(["--expect-version", "0.3.11"]) == 1
+    assert "expected Pwg 0.3.11, got Pwg 0.3.12" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("symbol", ["Core.set_pipewire_property", "Stream.get_graph_rate", "Core.load_module"])
+def test_pipewire_gobject_checks_require_each_symbol(fake_pwg, symbol, capsys) -> None:
+    group, name = symbol.split(".")
+    delattr(getattr(fake_pwg, group), name)
 
     check = deps.check_pipewire_gobject()
-
     assert not check.ok
-    assert "Pwg.Core.set_pipewire_property" in check.detail
+    assert f"Pwg.{symbol}" in check.detail
+    assert check_pipewire_gobject.main([]) == 1
+    assert check.detail in capsys.readouterr().err
 
 
 def test_native_ebur128_check_is_optional_when_library_is_missing(monkeypatch) -> None:

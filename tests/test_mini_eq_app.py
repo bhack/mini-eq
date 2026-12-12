@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from importlib.resources import files
 from types import MethodType, SimpleNamespace
 
@@ -149,6 +150,7 @@ def test_startup_notification_id_prefers_wayland_activation_token(monkeypatch) -
 
 def test_run_headless_skips_loop_after_synchronous_start_error(monkeypatch, capsys) -> None:
     calls: list[str] = []
+    context = app.GLib.MainContext.default()
 
     class FakeLoop:
         def run(self) -> None:
@@ -160,6 +162,7 @@ def test_run_headless_skips_loop_after_synchronous_start_error(monkeypatch, caps
 
     class FakeController:
         def __init__(self, output_sink: str | None) -> None:
+            assert context.is_owner()
             calls.append(f"controller:{output_sink}")
 
         def start(self, *, on_ready=None, on_error=None) -> None:
@@ -167,6 +170,7 @@ def test_run_headless_skips_loop_after_synchronous_start_error(monkeypatch, caps
             on_error(RuntimeError("startup failed"))
 
         def shutdown(self) -> None:
+            assert context.is_owner()
             calls.append("shutdown")
 
     monkeypatch.setattr(app.GLib, "MainLoop", FakeLoop)
@@ -175,8 +179,19 @@ def test_run_headless_skips_loop_after_synchronous_start_error(monkeypatch, caps
     args = SimpleNamespace(duration=None, output_sink="speakers", import_apo=None, auto_route=False)
 
     assert app.run_headless(args) == 1
+    assert not context.is_owner()
     assert calls == ["controller:speakers", "start", "quit", "shutdown"]
     assert "startup failed" in capsys.readouterr().err
+
+
+def test_headless_launch_skips_adwaita_initialization(monkeypatch) -> None:
+    guard = nullcontext()
+    guard.cleaned_filter_chains = []
+    monkeypatch.setattr(app.MiniEqInstanceGuard, "acquire", lambda: guard)
+    monkeypatch.setattr(app.Adw, "init", lambda: pytest.fail("headless startup must work without a display"))
+    monkeypatch.setattr(app, "run_headless", lambda args: 0 if args.headless else 1)
+
+    assert app.run_from_args(app.parse_args(["--headless"])) == 0
 
 
 def test_run_from_args_captures_startup_token_before_adw_init(monkeypatch) -> None:

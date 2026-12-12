@@ -12,9 +12,10 @@ from typing import Literal
 
 Status = Literal["ok", "missing", "warning"]
 
-PWG_REQUIRED_VERSION = "0.3.10"
-PWG_REQUIRED_VERSION_PARTS = (0, 3, 9)
+PWG_REQUIRED_VERSION = "0.3.11"
 PWG_REQUIRED_SYMBOLS = (
+    "Core.load_module",
+    "Core.new",
     "Core.set_pipewire_property",
     "Core.sync",
     "Device.enum_all_params",
@@ -23,23 +24,36 @@ PWG_REQUIRED_SYMBOLS = (
     "Device.new",
     "Device.subscribe_params",
     "Device.sync",
+    "Global.dup_property",
+    "LinkInfo.get_feedback",
+    "LinkInfo.get_id",
+    "LinkInfo.get_passive",
+    "LinkInfo.new_from_global",
     "Link.get_state",
     "Link.new",
     "Link.sync",
+    "Metadata.new",
+    "Metadata.set",
     "Metadata.sync",
     "Node.dup_error",
     "Node.enum_params_sync",
     "Node.get_param_infos",
     "Node.get_state",
-    "Node.sync",
+    "Node.new",
+    "Node.set_param",
     "Node.subscribe_params",
+    "Node.sync",
     "ParamInfo.dup_name",
     "ParamInfo.get_id",
     "Param.new_props_controls",
+    "Registry.dup_globals_by_interface",
+    "Registry.new",
     "Registry.sync",
     "RouteInfo.new_from_param",
-    "Stream.set_pipewire_property",
     "Stream.get_graph_rate",
+    "Stream.new_audio_capture",
+    "Stream.set_deliver_audio_blocks",
+    "Stream.set_pipewire_property",
 )
 PYGOBJECT_HINT = "Ubuntu/Debian: python3-gi; Fedora: python3-gobject; Arch: python-gobject"
 PYCAIRO_HINT = "Ubuntu/Debian: python3-cairo; Fedora: python3-cairo; Arch: python-cairo"
@@ -199,6 +213,30 @@ def parse_dotted_version(value: str) -> tuple[int, int, int]:
     return tuple(parts[:3])
 
 
+def pwg_compatibility_error(module, actual_version: str) -> str | None:
+    if parse_dotted_version(actual_version) < parse_dotted_version(PWG_REQUIRED_VERSION):
+        return f"Pwg library {actual_version} is older than required {PWG_REQUIRED_VERSION}"
+
+    missing_symbols: list[str] = []
+    for symbol in PWG_REQUIRED_SYMBOLS:
+        current = module
+        checked_path = "Pwg"
+        for path_part in symbol.split("."):
+            checked_path = f"{checked_path}.{path_part}"
+            try:
+                current = getattr(current, path_part)
+            except AttributeError:
+                missing_symbols.append(checked_path)
+                break
+            except Exception as exc:
+                missing_symbols.append(f"{checked_path} ({exc})")
+                break
+
+    if missing_symbols:
+        return f"Pwg library {actual_version} lacks required symbol(s): {', '.join(missing_symbols)}"
+    return None
+
+
 def check_pipewire_gobject() -> DependencyCheck:
     shim_check = check_python_import("pipewire_gobject", "pipewire-gobject Python shim", True, PWG_HINT)
     namespace_check = check_gi_repository("Pwg", "0.1", "pipewire-gobject Pwg GI namespace", True, PWG_HINT)
@@ -208,17 +246,6 @@ def check_pipewire_gobject() -> DependencyCheck:
         return DependencyCheck("pipewire-gobject", "missing", True, detail, PWG_HINT)
 
     module = importlib.import_module("gi.repository.Pwg")
-    missing_symbols: list[str] = []
-    for symbol in PWG_REQUIRED_SYMBOLS:
-        current = module
-        checked_path = "Pwg"
-        for path_part in symbol.split("."):
-            checked_path = f"{checked_path}.{path_part}"
-            if not hasattr(current, path_part):
-                missing_symbols.append(checked_path)
-                break
-            current = getattr(current, path_part)
-
     try:
         actual_version = str(module.get_library_version())
     except Exception as exc:
@@ -226,23 +253,9 @@ def check_pipewire_gobject() -> DependencyCheck:
             "pipewire-gobject", "missing", True, f"could not read Pwg library version: {exc}", PWG_HINT
         )
 
-    if parse_dotted_version(actual_version) < PWG_REQUIRED_VERSION_PARTS:
-        return DependencyCheck(
-            "pipewire-gobject",
-            "missing",
-            True,
-            f"Pwg library {actual_version} is older than required {PWG_REQUIRED_VERSION}",
-            PWG_HINT,
-        )
-
-    if missing_symbols:
-        return DependencyCheck(
-            "pipewire-gobject",
-            "missing",
-            True,
-            f"Pwg library {actual_version} lacks required symbol(s): {', '.join(missing_symbols)}",
-            PWG_HINT,
-        )
+    error = pwg_compatibility_error(module, actual_version)
+    if error:
+        return DependencyCheck("pipewire-gobject", "missing", True, error, PWG_HINT)
 
     return DependencyCheck(
         "pipewire-gobject",

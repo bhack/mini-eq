@@ -22,3 +22,4 @@ recursive-include extensions/gnome-shell/mini-eq@bhack.github.io *
 include tools/*.py
 include tools/*.sh
 recursive-include tools/gnome-shell-extension *.py
+recursive-include tools/runtime-smoke *.conf

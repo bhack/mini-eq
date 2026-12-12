@@ -53,8 +53,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PWG_VERSION: "0.3.10"
-  PWG_REQUIREMENT: "pipewire-gobject>=0.3.10,<0.4"
+  PWG_VERSION: "0.3.11"
+  PWG_REQUIREMENT: "pipewire-gobject>=0.3.11,<0.4"
 
 jobs:
   changes:
@@ -247,6 +247,7 @@ jobs:
             gir1.2-adw-1 \
             gir1.2-gtk-4.0 \
             gobject-introspection \
+            libebur128-1 \
             libgirepository1.0-dev \
             libglib2.0-dev \
             libpipewire-0.3-dev \

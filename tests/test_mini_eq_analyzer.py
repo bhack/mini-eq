@@ -572,7 +572,7 @@ def test_analyzer_starts_loudness_meter_when_callback_is_added_late(monkeypatch:
             spectrum.stop_event.set()
 
     monkeypatch.setattr(spectrum, "create_loudness_meter", create_loudness_meter)
-    monkeypatch.setattr(analyzer, "analyzer_frame_count", lambda _sample_rate=analyzer.SAMPLE_RATE: 1)
+    monkeypatch.setattr(analyzer, "analyzer_frame_count", lambda _sample_rate, *, background: 1)
     monkeypatch.setattr(analyzer, "analyzer_fft_size", lambda _sample_rate=analyzer.SAMPLE_RATE: 2)
     monkeypatch.setattr(analyzer, "samples_to_log_band_powers", lambda *_args, **_kwargs: (1.0,))
     monkeypatch.setattr(analyzer, "power_values_to_db_values", lambda _powers: (-12.0,))
@@ -605,6 +605,71 @@ def test_analyzer_empty_reader_waits_for_data_and_stop_wakes_it(monkeypatch) -> 
     finally:
         spectrum.stop()
     assert not reader.is_alive()
+
+
+@pytest.mark.parametrize("rate", [48000, 96000, 192000])
+@pytest.mark.parametrize("quarter_offset", [0, 1])
+def test_hidden_meter_keeps_short_bursts_near_hann_window_edges(monkeypatch, rate, quarter_offset) -> None:
+    size = analyzer.analyzer_fft_size(rate)
+    # A 1 ms tone straddles either the old window boundary or the midpoint
+    # between two overlapping frame centers.
+    center = size + quarter_offset * (size // 4)
+    tone = array("f", (math.sin(2.0 * math.pi * 1000 * i / rate) for i in range(rate // 1000)))
+    samples = array("f", [0.0]) * (3 * size)
+    start = center - len(tone) // 2
+    samples[start : start + len(tone)] = tone
+    payload = samples.tobytes()
+
+    def peak_db(background: bool) -> float:
+        frames = []
+        spectrum = analyzer.OutputSpectrumAnalyzer("test_sink", frames.append, pytest.fail)
+        spectrum.sample_rate = rate
+        spectrum.set_spectrum_enabled(True, background=background)
+        spectrum.stop_event.clear()
+        spectrum.audio_blocks.append((payload, payload))
+        monkeypatch.setattr(spectrum.audio_blocks_ready, "wait", spectrum.stop_event.set)
+        spectrum.read_audio_levels()
+        return analyzer.spectrum_level_to_db(max(max(frame) for frame in frames))
+
+    foreground = peak_db(False)
+    assert foreground > -30.0
+    assert peak_db(True) >= foreground - 6.0
+
+
+@pytest.mark.parametrize("rate", [44100, 48000, 96000, 192000])
+def test_background_spectrum_slows_only_fft_and_resumes_at_full_rate(monkeypatch, rate) -> None:
+    spectrum = analyzer.OutputSpectrumAnalyzer("test_sink", lambda _levels: None, pytest.fail)
+    spectrum.sample_rate = rate
+    spectrum.stop_event.clear()
+    spectrum.set_spectrum_enabled(True, background=True)
+    fft_size = analyzer.analyzer_fft_size(rate)
+    hop = min(rate // 10, fft_size // 2)
+    foreground = analyzer.analyzer_frame_count(rate)
+    lengths = [hop - 1, 1, foreground - 1, 1]
+    for length in lengths:
+        block = array("f", [0.25] * length).tobytes()
+        spectrum.audio_blocks.append((block, block))
+    meter_frames = []
+    spectra = []
+
+    def measure(_meter, left, _right):
+        meter_frames.append(len(left) // 4)
+        return False
+
+    def powers(samples, *, sample_rate, fft_size):
+        spectra.append((sum(meter_frames), len(samples), sample_rate, fft_size))
+        spectrum.set_spectrum_enabled(True, background=False)
+        return (1.0,)
+
+    spectrum.set_loudness_callback(lambda _: None)
+    monkeypatch.setattr(spectrum, "create_loudness_meter", object)
+    monkeypatch.setattr(spectrum, "close_loudness_meter", lambda _: None)
+    monkeypatch.setattr(spectrum, "feed_loudness_meter", measure)
+    monkeypatch.setattr(spectrum.audio_blocks_ready, "wait", spectrum.stop_event.set)
+    monkeypatch.setattr(analyzer, "samples_to_log_band_powers", powers)
+    spectrum.read_audio_levels()
+    assert meter_frames == lengths
+    assert spectra == [(hop, hop, rate, fft_size), (hop + foreground, min(hop + foreground, fft_size), rate, fft_size)]
 
 
 def test_frozen_analyzer_preserves_loudness_without_fft(monkeypatch) -> None:

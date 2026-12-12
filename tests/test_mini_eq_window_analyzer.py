@@ -62,6 +62,14 @@ class AllocatedAnalyzerArea:
     def __init__(self, width: int, height: int) -> None:
         self.width = width
         self.height = height
+        self.draw_count = 0
+        self.levels = ()
+
+    def set_analyzer_state(self, levels, *, display_gain_db, enabled) -> None:
+        self.levels = tuple(levels)
+
+    def queue_draw(self) -> None:
+        self.draw_count += 1
 
     def get_allocated_width(self) -> int:
         return self.width
@@ -87,8 +95,9 @@ class FakeAnalyzerController:
         self.enabled_values.append(enabled)
         return self.start_result
 
-    def set_analyzer_spectrum_enabled(self, enabled: bool) -> None:
+    def set_analyzer_spectrum_enabled(self, enabled: bool, *, background: bool = False) -> None:
         self.spectrum_enabled = enabled
+        self.background = background
 
 
 class TickAnalyzerArea:
@@ -416,6 +425,56 @@ def test_analyzer_redraw_skips_unmapped_area() -> None:
     assert window.analyzer_area.draw_count == 0
 
 
+@pytest.mark.parametrize("block_size", [1584, 256, 1024])
+def test_visible_spectrum_keeps_each_changed_audio_frame(monkeypatch, block_size) -> None:
+    window = AnalyzerSignalWindow()
+    area = window.analyzer_area = AllocatedAnalyzerArea(900, 200)
+    sample_rate = 48000
+    hop = analyzer.analyzer_frame_count(sample_rate)
+    monkeypatch.setattr(window_analyzer.GLib, "get_monotonic_time", lambda: now_us)
+
+    for frame in range(1, 31):
+        # A spectrum becomes available at the end of the block containing its last sample.
+        blocks = (frame * hop + block_size - 1) // block_size
+        now_us = 1_000_000 + blocks * block_size * 1_000_000 // sample_rate
+        level = 0.9 if frame % 2 else 0.3
+        window.on_analyzer_levels_idle((level, 0.5))
+        assert area.levels == tuple(window.analyzer_levels)
+
+    assert area.draw_count == 30
+    assert 1 <= window.application.analyzer_count <= 10
+
+
+def test_spectrum_freeze_ignores_already_queued_levels_until_thawed(monkeypatch) -> None:
+    window = AnalyzerSignalWindow()
+    area = window.analyzer_area = AllocatedAnalyzerArea(900, 200)
+    queued = []
+    monkeypatch.setattr(window_analyzer.GLib, "idle_add", lambda callback: queued.append(callback))
+    window.on_analyzer_levels([0.8, 0.6])
+    window.analyzer_frozen = True
+    queued.pop()()
+    assert area.draw_count == 0
+    assert window.analyzer_levels == [0.0, 0.0]
+    window.analyzer_frozen = False
+    window.on_analyzer_levels([0.4, 0.2])
+    queued.pop()()
+    assert area.draw_count == 1
+    assert area.levels == pytest.approx((0.3, 0.15))
+
+
+def test_spectrum_skips_subpixel_changes_and_tracks_forced_draws() -> None:
+    window = AnalyzerAllocatedWindow(900, 200)
+    window.queue_analyzer_draw(force=True)
+    window.analyzer_levels[0] += 0.0001
+    window.queue_analyzer_draw()
+    assert window.analyzer_area.draw_count == 1
+    window.analyzer_levels[0] = 0.8
+    window.queue_analyzer_draw()
+    assert window.analyzer_area.draw_count == 2
+    window.queue_analyzer_draw()
+    assert window.analyzer_area.draw_count == 2
+
+
 def test_analyzer_preview_uses_frame_clock_tick_callback() -> None:
     window = AnalyzerPreviewWindow()
 
@@ -441,10 +500,46 @@ def test_analyzer_hidden_clock_stops_but_capture_continues() -> None:
     assert window.analyzer_area.removed_ids == [42]
     assert window.analyzer_preview_source_id == 0
     assert window.controller.enabled_values == [True]
+    assert window.controller.background is True
+    assert window.controller.spectrum_enabled is True
     window.analyzer_area.mapped = True
     window.on_analyzer_visibility_changed()
+    assert window.controller.background is False
     assert window.analyzer_preview_source_id == 42
     assert window.controller.enabled_values == [True]
+
+
+def test_hidden_start_and_thaw_keep_background_rate_without_restarting_capture() -> None:
+    window = AnalyzerPreviewWindow()
+    window.analyzer_area.mapped = False
+    window.start_analyzer_preview()
+    assert window.controller.background
+    window.on_analyzer_freeze_changed(FakeSwitch(True), None)
+    assert not window.controller.spectrum_enabled
+    window.on_analyzer_freeze_changed(FakeSwitch(False), None)
+    assert window.controller.background and window.controller.spectrum_enabled
+    assert window.analyzer_preview_source_id == 0
+    assert window.controller.enabled_values == [True]
+
+
+@pytest.mark.parametrize("elapsed_ms", [43, 85, 100])
+def test_hidden_analyzer_retries_early_frame_without_duplicate_shell_signals(monkeypatch, elapsed_ms) -> None:
+    window = AnalyzerSignalWindow()
+    window.analyzer_area = UnmappedAnalyzerArea()
+    window.analyzer_levels = [0.0, 1.0]
+    window.analyzer_last_frame_time = 1.098 - elapsed_ms / 1000.0
+    window.control_analyzer_last_emit_time = 1.0
+    times = iter([1_098_000, 1_103_000, 1_204_000])
+    monkeypatch.setattr(window_analyzer.GLib, "get_monotonic_time", lambda: next(times))
+    monkeypatch.setattr(window_analyzer.GLib, "timeout_add", lambda *_args: 77)
+    window.on_analyzer_levels_idle((1.0, 0.0))
+    scale = elapsed_ms / analyzer.ANALYZER_INTERVAL_MS
+    assert window.analyzer_levels == pytest.approx([1.0 - 0.25**scale, 0.5**scale])
+    assert window.application.analyzer_count == 0
+    assert window.on_background_analyzer_decay()
+    assert window.application.analyzer_count == 1
+    assert window.on_background_analyzer_decay()
+    assert window.application.analyzer_count == 1
 
 
 def test_analyzer_freeze_stops_clock_and_fft_then_resumes() -> None:

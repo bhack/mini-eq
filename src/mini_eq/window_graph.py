@@ -142,9 +142,7 @@ class MiniEqWindowGraphMixin:
         fader.set_visible(visible)
         fader.set_band_state(
             gain_db=band.gain_db,
-            frequency=band.frequency,
             frequency_label=format_frequency(band.frequency),
-            q_value=band.q,
             q_label=f"{band.q:.2f}",
             filter_type=band.filter_type,
             filter_type_label=filter_type_label(band.filter_type),
@@ -222,19 +220,16 @@ class MiniEqWindowGraphMixin:
 
         selected_index, selected = selected_entry
         selected_filter_type = filter_type_label(selected.filter_type)
-        self.focus_label.set_text(
-            f"Band {selected_index + 1} • {format_frequency(selected.frequency)} • {selected.gain_db:+.1f} dB"
-        )
+        frequency = format_frequency(selected.frequency)
+        self.focus_label.set_text(f"Band {selected_index + 1} • {frequency} • {selected.gain_db:+.1f} dB")
         self.band_count_label.set_text(selected_filter_type)
         self.band_count_label.set_visible(True)
-        tooltip = f"{selected_filter_type} band at {format_frequency(selected.frequency)}, {selected.gain_db:+.1f} dB"
+        tooltip = f"{selected_filter_type} band at {frequency}, {selected.gain_db:+.1f} dB"
         if not self.is_system_routed():
             tooltip = f"{tooltip}. System-wide EQ is off."
         self.focus_label.set_tooltip_text(tooltip)
         self.band_count_label.set_tooltip_text(tooltip)
-        self.inspector_summary_label.set_text(
-            f"{selected_filter_type} • {format_frequency(selected.frequency)} • {selected.gain_db:+.1f} dB"
-        )
+        self.inspector_summary_label.set_text(f"{selected_filter_type} • {frequency} • {selected.gain_db:+.1f} dB")
 
     def update_selected_band_editor(self) -> None:
         selected_entry = self.selected_band()

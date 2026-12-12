@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from types import MethodType, SimpleNamespace
+from unittest.mock import Mock
 
-from tests._mini_eq_imports import import_mini_eq_module
+from tests._mini_eq_imports import import_mini_eq_module, routing
 
 release_notes = import_mini_eq_module("release_notes")
 window = import_mini_eq_module("window")
@@ -823,6 +824,77 @@ def test_import_apo_preset_path_uses_autoeq_name_and_reveals_utility_pane() -> N
         "sync",
         "notify",
     ]
+
+
+def test_balance_drag_updates_audio_immediately_and_writes_only_last_value(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    settings = import_mini_eq_module("settings")
+    controller = routing.SystemWideEqController.__new__(routing.SystemWideEqController)
+    controller.output_balance = 0
+    applied = []
+    controller.set_filter_controls = lambda _controls: applied.append(controller.output_balance)
+    view = window_layout.MiniEqWindowLayoutMixin()
+    view.controller = controller
+    view.ui_shutting_down = False
+    view.balance_save_source_id = 0
+    pending = {}
+    source_ids = iter(range(1, 101))
+
+    def schedule(delay, callback):
+        assert delay > 0
+        source_id = next(source_ids)
+        pending[source_id] = callback
+        return source_id
+
+    monkeypatch.setattr(window_layout.GLib, "timeout_add", schedule)
+    monkeypatch.setattr(window_layout, "destroy_glib_source", pending.pop)
+    for position in range(101):
+        view.on_output_balance_changed(SimpleNamespace(get_value=lambda value=position: value))
+
+    assert applied == list(range(1, 101))
+    assert not settings.settings_path().exists()
+    assert len(pending) == 1
+    settings.save_eq_enabled(False)
+    controller.output_is_mono = True
+    assert pending.pop(view.balance_save_source_id)() is False
+    assert view.balance_save_source_id == 0
+    assert settings.load_output_balance() == 100
+    assert settings.load_eq_enabled() is False
+
+
+def test_shutdown_saves_pending_balance_exactly_once(monkeypatch) -> None:
+    view = Mock(
+        ui_shutting_down=False,
+        balance_save_source_id=123,
+        startup_ready_source_id=0,
+        startup_auto_route_source_id=0,
+        responsive_layout_source_id=0,
+        curve_metadata_refresh_source_id=0,
+        engine_control_refresh_source_id=0,
+        style_dark_notify_handler_id=0,
+    )
+    view.controller.output_balance = -42
+    view.save_pending_output_balance = MethodType(window.MiniEqWindow.save_pending_output_balance, view)
+    cancel = Mock()
+    save = Mock()
+    monkeypatch.setattr(window, "destroy_glib_source", cancel)
+    monkeypatch.setattr(window_layout, "save_output_balance", save)
+
+    window.MiniEqWindow.prepare_for_shutdown(view)
+    window.MiniEqWindow.prepare_for_shutdown(view)
+
+    cancel.assert_called_once_with(123)
+    save.assert_called_once_with(-42)
+    assert view.balance_save_source_id == 0
+
+
+def test_balance_write_failure_clears_timer_and_reports_error(monkeypatch) -> None:
+    view = SimpleNamespace(controller=SimpleNamespace(output_balance=12), balance_save_source_id=1, set_status=Mock())
+    monkeypatch.setattr(window_layout, "save_output_balance", Mock(side_effect=OSError("disk full")))
+
+    assert window.MiniEqWindow.save_pending_output_balance(view) is False
+    assert view.balance_save_source_id == 0
+    view.set_status.assert_called_once_with("disk full")
 
 
 def test_on_bypass_changed_persists_only_user_change(tmp_path, monkeypatch) -> None:

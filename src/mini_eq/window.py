@@ -164,6 +164,7 @@ class MiniEqWindow(
         self.preset_model = Gtk.StringList.new([])
         self.updating_output_combo = False
         self.updating_preset_combo = False
+        self.balance_save_source_id = 0
         self.ui_shutting_down = False
         self.current_preset_name: str | None = None
         self.saved_preset_signature = self.controller.state_signature()
@@ -192,7 +193,7 @@ class MiniEqWindow(
         self.analyzer_display_gain_db = ANALYZER_DISPLAY_GAIN_DEFAULT
         self.analyzer_loudness_snapshot = None
         self.analyzer_session_max_shortterm_lufs: float | None = None
-        self.analyzer_last_redraw_time = 0.0
+        self.analyzer_drawn_pixel_heights: tuple[float, ...] = ()
         self.control_analyzer_last_emit_time = 0.0
         self.curve_metadata_refresh_source_id = 0
         self.engine_control_refresh_source_id = 0
@@ -484,6 +485,9 @@ class MiniEqWindow(
 
         self.ui_shutting_down = True
         self.controller.shutting_down = True
+        if self.balance_save_source_id > 0:
+            destroy_glib_source(self.balance_save_source_id)
+            self.save_pending_output_balance()
         if self.startup_ready_source_id > 0:
             destroy_glib_source(self.startup_ready_source_id)
             self.startup_ready_source_id = 0

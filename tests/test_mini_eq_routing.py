@@ -106,15 +106,25 @@ class FakeDefaultOutputBackend(FakeOutputBackend):
         return self.refreshed_defaults
 
 
-def test_constructor_closes_backend_when_output_sink_validation_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("requested", "available", "message"),
+    [
+        ("missing", "speakers", "output sink not found: missing"),
+        (None, None, "output sink not found: no audio outputs available"),
+        ("mini_eq_sink", None, "output sink cannot be a Mini EQ virtual sink"),
+    ],
+)
+def test_constructor_closes_backend_when_output_sink_validation_fails(
+    monkeypatch: pytest.MonkeyPatch, requested, available, message
+) -> None:
     calls: list[str] = []
 
     class FakeBackend(FakeDefaultOutputBackend):
         def __init__(self) -> None:
             super().__init__(
-                [make_node(1, "speakers")],
-                cached_defaults=pw_backend.PipeWireDefaults("speakers", None),
-                refreshed_defaults=pw_backend.PipeWireDefaults("speakers", None),
+                [make_node(1, available)] if available else [],
+                cached_defaults=pw_backend.PipeWireDefaults(available, None),
+                refreshed_defaults=pw_backend.PipeWireDefaults(available, None),
             )
 
         def connect(self) -> None:
@@ -125,8 +135,8 @@ def test_constructor_closes_backend_when_output_sink_validation_fails(monkeypatc
 
     monkeypatch.setattr(routing, "PipeWireBackend", FakeBackend)
 
-    with pytest.raises(core.AudioBackendError, match="output sink not found: missing"):
-        routing.SystemWideEqController("missing")
+    with pytest.raises(core.AudioBackendError, match=message):
+        routing.SystemWideEqController(requested)
 
     assert calls == ["connect", "close"]
 
@@ -817,9 +827,29 @@ def test_switch_output_sink_retargets_running_filter_output_without_restart() ->
     ]
 
 
-def test_balance_recenters_for_a_mono_layout_and_restores_on_stereo() -> None:
+def test_missing_output_can_be_pinned_only_if_already_selected() -> None:
     controller = routing.SystemWideEqController.__new__(routing.SystemWideEqController)
+    controller.output_backend = FakeOutputBackend([])
     controller.output_sink = "headset"
+    controller.follow_default_output = True
+    controller._output_preset_target_sink = "headset"
+
+    with pytest.raises(core.AudioBackendError, match="output sink not found"):
+        controller.change_output_sink("speakers")
+    assert controller.follow_default_output is True
+    assert controller.output_sink == "headset"
+    assert controller._output_preset_target_sink == "headset"
+
+    controller.change_output_sink("headset")
+    assert controller.follow_default_output is False
+    assert controller.output_sink == "headset"
+    assert controller._output_preset_target_sink is None
+
+
+@pytest.mark.parametrize("stereo_sink", ["headset", "speakers"])
+def test_balance_recenters_for_a_mono_layout_and_restores_on_stereo(stereo_sink: str) -> None:
+    controller = routing.SystemWideEqController.__new__(routing.SystemWideEqController)
+    controller.output_sink = stereo_sink
     controller.output_balance = -65
     controller.stream_router = None
     controller.output_analyzer = None
@@ -837,8 +867,8 @@ def test_balance_recenters_for_a_mono_layout_and_restores_on_stereo() -> None:
     assert controller.output_balance == 75
     assert balance_on_restart == [0]
 
-    backend.sinks = [make_node(1, "headset", properties={"audio.channels": "2"})]
-    controller.switch_output_sink("headset", explicit=False)
+    backend.sinks = [make_node(1, stereo_sink, properties={"audio.channels": "2"})]
+    controller.switch_output_sink(stereo_sink, explicit=False)
     assert balance_on_restart == [0, 75]
 
 
@@ -1115,12 +1145,13 @@ def test_ensure_output_analyzer_passes_loudness_callback(monkeypatch: pytest.Mon
         def set_response_speed(self, speed: float) -> None:
             self.response_speed = speed
 
-        def set_spectrum_enabled(self, enabled: bool) -> None:
+        def set_spectrum_enabled(self, enabled: bool, *, background: bool = False) -> None:
             self.spectrum_enabled = enabled
+            self.spectrum_background = background
 
     monkeypatch.setattr(routing, "OutputSpectrumAnalyzer", FakeAnalyzer)
     controller.emit_status = lambda _message: None
-    controller.analyzer_spectrum_enabled = False
+    controller.set_analyzer_spectrum_enabled(False, background=True)
 
     analyzer_instance = routing.SystemWideEqController.ensure_output_analyzer(controller)
 
@@ -1129,6 +1160,10 @@ def test_ensure_output_analyzer_passes_loudness_callback(monkeypatch: pytest.Mon
     assert analyzer_instance.levels_callback is controller.analyzer_levels_callback
     assert analyzer_instance.loudness_callback is controller.analyzer_loudness_callback
     assert analyzer_instance.spectrum_enabled is False
+    assert analyzer_instance.spectrum_background is True
+    controller.set_analyzer_spectrum_enabled(True)
+    assert analyzer_instance.spectrum_enabled is True
+    assert analyzer_instance.spectrum_background is False
 
 
 def test_enabling_prepared_analyzer_does_not_restart_running_engine() -> None:

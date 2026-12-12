@@ -27,6 +27,21 @@ def write_file(root: Path, relative: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def test_private_wireplumber_profile_changes_trigger_both_runtime_gates(tmp_path: Path) -> None:
+    profile = "tools/runtime-smoke/wireplumber/wireplumber.conf.d/90-mini-eq-private.conf"
+    init_repo(tmp_path)
+    write_file(tmp_path, profile, "old\n")
+    commit(tmp_path, "base")
+    git(tmp_path, "tag", "v0.7.3")
+    write_file(tmp_path, profile, "new\n")
+    commit(tmp_path, "profile change")
+
+    for check in (release_runtime_gate.flatpak_runtime_gate, release_runtime_gate.live_ui_runtime_gate):
+        gate = check(tmp_path, current_tag="v0.7.4", release_requested=True, force=False)
+        assert gate.required is True
+        assert gate.changes == (profile,)
+
+
 def test_flatpak_runtime_gate_requires_smoke_for_runtime_changes(tmp_path: Path) -> None:
     init_repo(tmp_path)
     write_file(tmp_path, "src/mini_eq/pipewire_backend.py", "old\n")

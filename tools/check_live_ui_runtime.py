@@ -15,6 +15,7 @@ import threading
 import time
 import wave
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -87,9 +88,12 @@ def wait_for(label: str, predicate: Callable[[], Any], timeout_seconds: float, i
     while time.monotonic() < deadline:
         try:
             value = predicate()
+        except AssertionError:
+            raise
         except Exception as exc:
             last_error = exc
         else:
+            last_error = None
             if value is not None and value is not False:
                 return value
 
@@ -263,12 +267,12 @@ def verify_pipewire_gobject_probe(timeout_seconds: float) -> None:
         sys.path.insert(0, src_path)
 
     try:
+        from mini_eq.glib_utils import owned_main_context
         from mini_eq.pipewire_backend import PipeWireBackend
     except Exception as exc:
         raise RuntimeError(f"failed to import Mini EQ pipewire-gobject backend: {exc}") from exc
 
-    backend = PipeWireBackend(timeout_ms=max(1, int(timeout_seconds * 1000)))
-    try:
+    with owned_main_context(), closing(PipeWireBackend(timeout_ms=max(1, int(timeout_seconds * 1000)))) as backend:
         backend.connect()
         for sink_name in (PRIMARY_SINK_NAME, ALT_SINK_NAME):
             sink = backend.audio_sink_by_name(sink_name)
@@ -282,21 +286,11 @@ def verify_pipewire_gobject_probe(timeout_seconds: float) -> None:
             if target.keys != (sink_name,):
                 raise RuntimeError(f"pipewire-gobject probe built unexpected output preset keys: {target.keys!r}")
 
-        defaults = wait_for(
-            "pipewire-gobject configured default sink",
-            lambda: (
-                defaults
-                if (defaults := backend.refresh_defaults()).configured_audio_sink == PRIMARY_SINK_NAME
-                else None
-            ),
-            timeout_seconds,
-        )
-        if defaults.configured_audio_sink != PRIMARY_SINK_NAME:
-            raise RuntimeError(
-                f"pipewire-gobject probe read unexpected configured default sink: {defaults.configured_audio_sink!r}"
-            )
-    finally:
-        backend.close()
+        def primary_sink_configured() -> bool:
+            backend.sync()
+            return backend.refresh_defaults().configured_audio_sink == PRIMARY_SINK_NAME
+
+        wait_for("pipewire-gobject configured default sink", primary_sink_configured, timeout_seconds)
 
 
 def default_metadata_is_ready() -> bool:
@@ -890,7 +884,7 @@ def control_state(timeout_seconds: float) -> dict[str, Any]:
         "GetState",
         None,
         GLib.VariantType.new("(a{sv})"),
-        Gio.DBusCallFlags.NONE,
+        Gio.DBusCallFlags.NO_AUTO_START,
         max(1000, int(min(timeout_seconds, 5.0) * 1000)),
         None,
     )
@@ -913,24 +907,27 @@ def wait_for_control_output_sink(sink_name: str, timeout_seconds: float) -> None
 
 def start_nested_shell(runtime_dir: Path, wayland_name: str, log_path: Path) -> subprocess.Popen[str]:
     gnome_shell = require_tool("gnome-shell")
-    shell_log = log_path.open("w", encoding="utf-8")
-    process = subprocess.Popen(
-        [
-            gnome_shell,
-            "--headless",
-            "--wayland",
-            "--no-x11",
-            "--virtual-monitor",
-            "1600x900",
-            "--wayland-display",
-            wayland_name,
-        ],
-        stdout=shell_log,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    shell_log.close()
-    wait_for_wayland_socket(runtime_dir, wayland_name, process, log_path)
+    with log_path.open("w", encoding="utf-8") as shell_log:
+        process = subprocess.Popen(
+            [
+                gnome_shell,
+                "--headless",
+                "--wayland",
+                "--no-x11",
+                "--virtual-monitor",
+                "1600x900",
+                "--wayland-display",
+                wayland_name,
+            ],
+            stdout=shell_log,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+    try:
+        wait_for_wayland_socket(runtime_dir, wayland_name, process, log_path)
+    except BaseException:
+        terminate_process(process, "nested GNOME Shell")
+        raise
     return process
 
 
@@ -1379,6 +1376,26 @@ def run_ui_flow(
         terminate_process(shell, "nested GNOME Shell")
 
 
+def wait_for_hidden_startup(
+    app: subprocess.Popen[str], log_path: Path, timeout_seconds: float, *, routed: bool
+) -> None:
+    def ready() -> bool:
+        if app.poll() is not None:
+            hint = " Check for another Mini EQ instance." if app.returncode == 0 else ""
+            raise AssertionError(
+                f"Mini EQ hidden autostart exited with status {app.returncode} while waiting for routed={routed}."
+                f"{hint}\n{log_path.read_text(errors='replace')}"
+            )
+        state = control_state(timeout_seconds)
+        if state.get("window_visible") is not False or state.get("routed") is not routed:
+            return False
+        if routed:
+            return state.get("output_sink") == PRIMARY_SINK_NAME
+        return state.get("running") is False
+
+    wait_for(f"Mini EQ hidden autostart with routed={routed}", ready, timeout_seconds)
+
+
 def run_startup_routing_race_simulation(
     *,
     pyatspi,
@@ -1387,6 +1404,7 @@ def run_startup_routing_race_simulation(
     tmp_dir: Path,
     timeout_seconds: float,
     audio_duration: float,
+    pinned: bool,
 ) -> None:
     shell_log_path = tmp_dir / "gnome-shell.log"
     autostart_log_path = tmp_dir / "mini-eq-autostart.log"
@@ -1401,30 +1419,15 @@ def run_startup_routing_race_simulation(
         wait_for("PipeWire default metadata service", default_metadata_is_ready, timeout_seconds)
         shell = start_nested_shell(runtime_dir, wayland_name, shell_log_path)
 
-        autostart_app = start_app(
-            repo_root,
-            wayland_name,
-            autostart_log_path,
-            app_args=["--background", "--auto-route", "--output-sink", PRIMARY_SINK_NAME],
-        )
-        try:
-            autostart_app.wait(timeout=2.0)
-        except subprocess.TimeoutExpired:
-            pass
-        else:
-            raise AssertionError(
-                "Mini EQ startup-race autostart exited before the sink appeared:\n"
-                f"returncode={autostart_app.returncode}\n{autostart_log_path.read_text(errors='replace')}"
-            )
-
+        app_args = ["--background", "--auto-route"]
+        if pinned:
+            app_args.extend(["--output-sink", PRIMARY_SINK_NAME])
+        autostart_app = start_app(repo_root, wayland_name, autostart_log_path, app_args=app_args)
+        wait_for_hidden_startup(autostart_app, autostart_log_path, timeout_seconds, routed=False)
         create_dynamic_sink(PRIMARY_SINK_NAME, "CI Null Sink", timeout_seconds)
-        create_dynamic_sink(ALT_SINK_NAME, "CI Alt Sink", timeout_seconds)
-
-        wait_for(
-            "Mini EQ hidden autostart to recover and route after output appears",
-            lambda: state if (state := control_state(timeout_seconds)).get("routed") is True else None,
-            timeout_seconds,
-        )
+        if pinned:
+            create_dynamic_sink(ALT_SINK_NAME, "CI Alt Sink", timeout_seconds)
+        wait_for_hidden_startup(autostart_app, autostart_log_path, timeout_seconds, routed=True)
 
         audio_file = create_sine_wav(tmp_dir / "mini-eq-startup-race-smoke.wav", audio_duration)
         smoke = start_smoke_stream(audio_file)
@@ -1484,13 +1487,36 @@ def run_startup_routing_race_simulation(
         terminate_process(shell, "nested GNOME Shell")
 
 
-def start_pipewire_processes(tmp_dir: Path) -> tuple[subprocess.Popen[str], subprocess.Popen[str]]:
-    pipewire_log = (tmp_dir / "pipewire.log").open("w", encoding="utf-8")
-    wireplumber_log = (tmp_dir / "wireplumber.log").open("w", encoding="utf-8")
-    pipewire = subprocess.Popen(["pipewire"], stdout=pipewire_log, stderr=subprocess.STDOUT, text=True)
-    wireplumber = subprocess.Popen(["wireplumber"], stdout=wireplumber_log, stderr=subprocess.STDOUT, text=True)
-    pipewire_log.close()
-    wireplumber_log.close()
+def private_pipewire_ready(runtime_dir: Path) -> bool:
+    if not (runtime_dir / "pipewire-0").is_socket():
+        return False
+    result = subprocess.run(["pw-dump"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0, check=False)
+    return result.returncode == 0
+
+
+def start_pipewire_processes(
+    tmp_dir: Path, timeout_seconds: float
+) -> tuple[subprocess.Popen[str], subprocess.Popen[str]]:
+    runtime_dir = tmp_dir / "runtime"
+    os.environ["PIPEWIRE_RUNTIME_DIR"] = str(runtime_dir)
+    os.environ.pop("PIPEWIRE_REMOTE", None)
+    os.environ["XDG_STATE_HOME"] = str(tmp_dir / "state")
+
+    with (tmp_dir / "pipewire.log").open("w", encoding="utf-8") as pipewire_log:
+        pipewire = subprocess.Popen(["pipewire"], stdout=pipewire_log, stderr=subprocess.STDOUT, text=True)
+    try:
+        wait_for("private PipeWire server", lambda: private_pipewire_ready(runtime_dir), timeout_seconds)
+        with (tmp_dir / "wireplumber.log").open("w", encoding="utf-8") as wireplumber_log:
+            wireplumber = subprocess.Popen(
+                ["wireplumber"],
+                env={**os.environ, "XDG_CONFIG_HOME": str(REPO_ROOT / "tools/runtime-smoke")},
+                stdout=wireplumber_log,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+    except BaseException:
+        terminate_process(pipewire, "PipeWire")
+        raise
     return pipewire, wireplumber
 
 
@@ -1501,7 +1527,8 @@ def run_helper(_args: argparse.Namespace) -> int:
         print(f"pyatspi unavailable: {exc}", file=sys.stderr)
         return HELPER_SKIP_EXIT_CODE
 
-    simulate_startup_race = os.environ.get("MINI_EQ_LIVE_UI_SIMULATE_STARTUP_ROUTING_RACE") == "1"
+    startup_mode = os.environ.get("MINI_EQ_LIVE_UI_SIMULATE_STARTUP_ROUTING_RACE")
+    simulate_startup_race = startup_mode in ("1", "pinned", "default")
     required_tools = ["pipewire", "wireplumber", "wpctl", "pw-cat", "pw-dump", "pw-metadata", "gnome-shell"]
     if simulate_startup_race:
         required_tools.append("pw-cli")
@@ -1537,9 +1564,10 @@ def run_helper(_args: argparse.Namespace) -> int:
         os.environ["XDG_CACHE_HOME"] = str(cache_dir)
         os.environ["GSETTINGS_BACKEND"] = "memory"
 
-        pipewire, wireplumber = start_pipewire_processes(tmp_dir)
+        pipewire, wireplumber = start_pipewire_processes(tmp_dir, timeout_seconds)
         if simulate_startup_race:
             run_startup_routing_race_simulation(
+                pinned=startup_mode != "default",
                 pyatspi=pyatspi,
                 repo_root=REPO_ROOT,
                 runtime_dir=runtime_dir,
@@ -1581,7 +1609,7 @@ def run_parent(args: argparse.Namespace) -> int:
         env["MINI_EQ_LIVE_UI_TIMEOUT"] = str(args.timeout)
         env["MINI_EQ_LIVE_UI_CYCLES"] = str(args.cycles)
         env["MINI_EQ_LIVE_UI_AUDIO_DURATION"] = str(args.audio_duration)
-        env["MINI_EQ_LIVE_UI_SIMULATE_STARTUP_ROUTING_RACE"] = "1" if args.simulate_startup_routing_race else "0"
+        env["MINI_EQ_LIVE_UI_SIMULATE_STARTUP_ROUTING_RACE"] = args.simulate_startup_routing_race or "0"
         env["PYTHONUNBUFFERED"] = "1"
         env.pop("DISPLAY", None)
         env.pop("WAYLAND_DISPLAY", None)
@@ -1620,8 +1648,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--simulate-startup-routing-race",
-        action="store_true",
-        help="Launch hidden --auto-route before the requested output sink exists, then verify routed recovery.",
+        nargs="?",
+        const="pinned",
+        choices=("pinned", "default"),
+        help="Launch hidden --auto-route before the pinned or default output exists, then verify routed recovery.",
     )
     return parser.parse_args(argv)
 

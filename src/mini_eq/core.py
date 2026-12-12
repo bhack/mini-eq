@@ -654,9 +654,10 @@ def db_to_linear(value_db: float) -> float:
 
 def format_frequency(value: float) -> str:
     if value >= 1000.0:
-        return f"{value / 1000.0:.1f}k"
+        khz = f"{value / 1000.0:.1f}".removesuffix(".0")
+        return f"{khz} kHz"
 
-    return f"{int(round(value))}"
+    return f"{value:.0f} Hz"
 
 
 def parse_number(match: re.Match[str] | None) -> float | None:

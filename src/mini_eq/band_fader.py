@@ -82,9 +82,7 @@ class EqBandFader(Gtk.DrawingArea):
         self.gain_changed_callback = gain_changed_callback
         self.activate_callback = activate_callback
         self.gain_db = 0.0
-        self.frequency = 0.0
         self.frequency_label = ""
-        self.q_value = 0.0
         self.q_label = ""
         self.filter_type = 0
         self.filter_type_label = ""
@@ -146,9 +144,7 @@ class EqBandFader(Gtk.DrawingArea):
         self,
         *,
         gain_db: float,
-        frequency: float,
         frequency_label: str,
-        q_value: float,
         q_label: str,
         filter_type: int,
         filter_type_label: str,
@@ -160,9 +156,7 @@ class EqBandFader(Gtk.DrawingArea):
     ) -> None:
         changed = (
             self.gain_db != gain_db
-            or self.frequency != frequency
             or self.frequency_label != frequency_label
-            or self.q_value != q_value
             or self.q_label != q_label
             or self.filter_type != filter_type
             or self.filter_type_label != filter_type_label
@@ -173,9 +167,7 @@ class EqBandFader(Gtk.DrawingArea):
             or self.solo_active != solo_active
         )
         self.gain_db = gain_db
-        self.frequency = frequency
         self.frequency_label = frequency_label
-        self.q_value = q_value
         self.q_label = q_label
         self.filter_type = filter_type
         self.filter_type_label = filter_type_label
@@ -234,27 +226,15 @@ class EqBandFader(Gtk.DrawingArea):
         return bottom - ((bottom - top) * normalized)
 
     def track_bounds(self, height: float) -> tuple[float, float]:
-        track_top = 56.0
+        # Reserve two lines below the track even in the shortest supported window.
+        track_top = clamp(height - 114.0, 50.0, 56.0)
         minimum_track_length = 42.0
-        bottom_margin = 44.0 if self.show_q_in_tile(height) else 32.0
+        bottom_margin = 44.0
         track_bottom = max(track_top + minimum_track_length, height - bottom_margin)
         return track_top, track_bottom
 
-    def selected_frequency_label(self) -> str:
-        if self.frequency >= 1000.0:
-            return f"{self.frequency / 1000.0:.2g} kHz"
-        return f"{self.frequency:.0f} Hz"
-
     def compact_filter_type_label(self) -> str:
         return FILTER_TYPE_SHORT_LABELS.get(self.filter_type_label, self.filter_type_label[:5])
-
-    def compact_q_label(self) -> str:
-        if self.q_value >= 10.0:
-            return f"{self.q_value:.1f}"
-        return f"{self.q_value:.2f}"
-
-    def show_q_in_tile(self, height: float) -> bool:
-        return height >= 170.0
 
     def draw_text(
         self,
@@ -307,9 +287,8 @@ class EqBandFader(Gtk.DrawingArea):
             engaged_fill_rgb = (1.0, 1.0, 1.0)
             selected_fill_alpha = 0.026
             hover_fill_alpha = 0.045
-            text_main = (0.82, 0.86, 0.90)
-            text_type_selected = (0.72, 0.78, 0.84)
-            text_type = (0.66, 0.72, 0.78)
+            text_type_selected = (0.88, 0.93, 0.98)
+            text_type = (0.75, 0.81, 0.87)
             text_disabled = (0.50, 0.56, 0.62)
             gain_color_selected = (0.91, 0.95, 0.99)
             gain_color_normal = (0.90, 0.94, 0.98)
@@ -334,7 +313,6 @@ class EqBandFader(Gtk.DrawingArea):
             engaged_fill_rgb = (0.0, 0.0, 0.0)
             selected_fill_alpha = 0.030
             hover_fill_alpha = 0.045
-            text_main = (0.15, 0.20, 0.25)
             text_type_selected = (0.18, 0.27, 0.36)
             text_type = (0.28, 0.35, 0.42)
             text_disabled = (0.52, 0.58, 0.64)
@@ -355,7 +333,7 @@ class EqBandFader(Gtk.DrawingArea):
             knob_highlight = (1.0, 1.0, 1.0, 0.36)
             overview_freq = (0.20, 0.28, 0.36)
             overview_freq_disabled = (0.60, 0.65, 0.70)
-            q_text = (0.34, 0.42, 0.50)
+            q_text = (0.26, 0.34, 0.42)
             q_text_disabled = (0.66, 0.70, 0.74)
 
         if engaged:
@@ -375,16 +353,16 @@ class EqBandFader(Gtk.DrawingArea):
             cr.set_line_width(1.0)
             cr.stroke()
 
-        self.draw_text(cr, str(self.index + 1), center_x, 15.0, 10.0, text_main, bold=True)
-
+        track_top, track_bottom = self.track_bounds(height_f)
         type_color = text_type_selected if self.selected else text_type
         if not self.active:
             type_color = text_disabled
-        self.draw_text(cr, self.compact_filter_type_label(), center_x, 29.5, 9.0, type_color, bold=True)
+        title = f"{self.index + 1} · {self.compact_filter_type_label()}"
+        self.draw_text(cr, title, center_x, track_top / 2.0 - 8.0, 10.5, type_color, bold=True)
 
         gain_label = f"{self.gain_db:+.1f} dB"
         gain_width = 60.0
-        rounded_rectangle(cr, center_x - gain_width / 2.0, 35.0, gain_width, 18.0, 8.0)
+        rounded_rectangle(cr, center_x - gain_width / 2.0, track_top - 29.0, gain_width, 18.0, 8.0)
         if self.selected:
             cr.set_source_rgba(*engaged_fill_rgb, 0.08 * alpha)
         else:
@@ -393,9 +371,8 @@ class EqBandFader(Gtk.DrawingArea):
         gain_color = gain_color_selected if self.selected else gain_color_normal
         if not self.active:
             gain_color = gain_color_disabled
-        self.draw_text(cr, gain_label, center_x, 48.1, 9.3, gain_color, bold=True)
+        self.draw_text(cr, gain_label, center_x, track_top - 16.5, 10.0, gain_color, bold=True)
 
-        track_top, track_bottom = self.track_bounds(height_f)
         track_x = center_x - 3.5
         track_width = 7.0
         knob_y = self.gain_to_y(self.gain_db, track_top, track_bottom)
@@ -475,12 +452,9 @@ class EqBandFader(Gtk.DrawingArea):
         cr.stroke()
 
         overview_freq_color = overview_freq if self.active else overview_freq_disabled
-        if self.show_q_in_tile(height_f):
-            q_color = q_text if self.active else q_text_disabled
-            self.draw_text(cr, self.selected_frequency_label(), center_x, height_f - 25.0, 9.0, overview_freq_color)
-            self.draw_text(cr, self.compact_q_label(), center_x, height_f - 11.0, 8.6, q_color)
-        else:
-            self.draw_text(cr, self.selected_frequency_label(), center_x, height_f - 13.0, 9.0, overview_freq_color)
+        q_color = q_text if self.active else q_text_disabled
+        self.draw_text(cr, self.frequency_label, center_x, height_f - 23.0, 11.0, overview_freq_color, bold=True)
+        self.draw_text(cr, f"Q {self.q_label}", center_x, height_f - 9.0, 10.0, q_color)
 
         badge_y = 52.0
         badge_right = width_f - 8.0

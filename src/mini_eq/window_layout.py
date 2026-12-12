@@ -26,6 +26,7 @@ from .core import (
     clamp,
 )
 from .desktop_integration import APP_ICON_NAME
+from .glib_utils import destroy_glib_source
 from .release_notes import about_release_notes
 from .settings import save_output_balance
 from .window_graph import GRAPH_PLOT_BOTTOM, GRAPH_PLOT_LEFT, GRAPH_PLOT_RIGHT, GRAPH_PLOT_TOP
@@ -37,6 +38,7 @@ from .window_utils import (
     set_accessible_label,
 )
 
+BALANCE_SAVE_DELAY_MS = 250
 ADAPTIVE_NARROW_BREAKPOINT_SP = 1320
 RESPONSIVE_ROOMY_HEIGHT = 960
 COMPACT_BREAKPOINT_SP = 1080
@@ -873,12 +875,21 @@ class MiniEqWindowLayoutMixin:
         return f"{abs(position)}% {'left' if position < 0 else 'right'}"
 
     def on_output_balance_changed(self, scale: Gtk.Scale) -> None:
-        balance = round(scale.get_value())
-        if self.controller.set_output_balance(balance):
-            try:
-                save_output_balance(balance)
-            except OSError as exc:
-                self.set_status(str(exc))
+        if self.ui_shutting_down or not self.controller.set_output_balance(round(scale.get_value())):
+            return
+
+        # Apply each step to the audio graph immediately and persist once the slider settles.
+        if self.balance_save_source_id > 0:
+            destroy_glib_source(self.balance_save_source_id)
+        self.balance_save_source_id = GLib.timeout_add(BALANCE_SAVE_DELAY_MS, self.save_pending_output_balance)
+
+    def save_pending_output_balance(self) -> bool:
+        self.balance_save_source_id = 0
+        try:
+            save_output_balance(self.controller.output_balance)
+        except OSError as exc:
+            self.set_status(str(exc))
+        return False
 
     def install_css(self) -> None:
         css = files("mini_eq").joinpath("style.css").read_bytes()

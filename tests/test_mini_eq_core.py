@@ -11,6 +11,13 @@ import pytest
 from tests._mini_eq_imports import core
 
 
+@pytest.mark.parametrize(
+    ("frequency", "label"), [(32, "32 Hz"), (1000, "1 kHz"), (1200, "1.2 kHz"), (19600, "19.6 kHz")]
+)
+def test_band_frequency_includes_units(frequency, label) -> None:
+    assert core.format_frequency(frequency) == label
+
+
 def test_core_import_does_not_require_gi() -> None:
     script = """
 import builtins
