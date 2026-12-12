@@ -22,7 +22,6 @@ from .glib_utils import destroy_glib_source
 from .settings import save_monitor_enabled
 from .window_utils import requested_switch_state, set_switch_confirmed_state
 
-ANALYZER_REDRAW_INTERVAL_S = 1.0 / 30.0
 ANALYZER_PREVIEW_INTERVAL_S = 1.0 / 30.0
 ANALYZER_PREVIEW_INTERVAL_MS = 33
 ANALYZER_ATTACK_SMOOTHING_MAX = 0.25
@@ -306,15 +305,14 @@ class MiniEqWindowAnalyzerMixin:
         if not self.analyzer_area_is_drawable():
             return
 
-        now = GLib.get_monotonic_time() / 1_000_000.0
-        if not force and now - getattr(self, "analyzer_last_redraw_time", 0.0) < ANALYZER_REDRAW_INTERVAL_S:
-            return
-
+        # Live spectra already arrive every ~33 ms. A second 1/30 s cutoff
+        # drops alternate updates. GTK coalesces queue_draw() until the next paint.
         pixel_heights = self.current_analyzer_pixel_heights()
-        if not force and not self.analyzer_pixels_changed(pixel_heights):
+        if force:
+            self.analyzer_drawn_pixel_heights = pixel_heights
+        elif not self.analyzer_pixels_changed(pixel_heights):
             return
 
-        self.analyzer_last_redraw_time = now
         self.sync_analyzer_plot_widget()
         self.analyzer_area.queue_draw()
 

@@ -2,6 +2,7 @@
 
 ## 0.8.12 - 2026-12-12
 
+- Make the live spectrum move more smoothly while music plays.
 - Use less CPU when the window is hidden while keeping the GNOME panel meter
   and loudness measurements active.
 - Retry audio routing when the output device appears late at login.

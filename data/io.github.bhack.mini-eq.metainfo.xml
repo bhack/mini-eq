@@ -48,6 +48,7 @@
     <release version="0.8.12" date="2026-12-12">
       <description>
         <ul>
+          <li>Make the live spectrum move more smoothly while music plays.</li>
           <li>Use less CPU when the window is hidden while keeping the GNOME panel meter and loudness measurements active.</li>
           <li>Retry audio routing when the output device appears late at login.</li>
           <li>Keep frequency and Q labels visible even in a short window.</li>

@@ -193,7 +193,7 @@ class MiniEqWindow(
         self.analyzer_display_gain_db = ANALYZER_DISPLAY_GAIN_DEFAULT
         self.analyzer_loudness_snapshot = None
         self.analyzer_session_max_shortterm_lufs: float | None = None
-        self.analyzer_last_redraw_time = 0.0
+        self.analyzer_drawn_pixel_heights: tuple[float, ...] = ()
         self.control_analyzer_last_emit_time = 0.0
         self.curve_metadata_refresh_source_id = 0
         self.engine_control_refresh_source_id = 0

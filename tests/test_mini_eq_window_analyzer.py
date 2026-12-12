@@ -62,6 +62,14 @@ class AllocatedAnalyzerArea:
     def __init__(self, width: int, height: int) -> None:
         self.width = width
         self.height = height
+        self.draw_count = 0
+        self.levels = ()
+
+    def set_analyzer_state(self, levels, *, display_gain_db, enabled) -> None:
+        self.levels = tuple(levels)
+
+    def queue_draw(self) -> None:
+        self.draw_count += 1
 
     def get_allocated_width(self) -> int:
         return self.width
@@ -415,6 +423,56 @@ def test_analyzer_redraw_skips_unmapped_area() -> None:
     window.queue_analyzer_draw()
 
     assert window.analyzer_area.draw_count == 0
+
+
+@pytest.mark.parametrize("block_size", [1584, 256, 1024])
+def test_visible_spectrum_keeps_each_changed_audio_frame(monkeypatch, block_size) -> None:
+    window = AnalyzerSignalWindow()
+    area = window.analyzer_area = AllocatedAnalyzerArea(900, 200)
+    sample_rate = 48000
+    hop = analyzer.analyzer_frame_count(sample_rate)
+    monkeypatch.setattr(window_analyzer.GLib, "get_monotonic_time", lambda: now_us)
+
+    for frame in range(1, 31):
+        # A spectrum becomes available at the end of the block containing its last sample.
+        blocks = (frame * hop + block_size - 1) // block_size
+        now_us = 1_000_000 + blocks * block_size * 1_000_000 // sample_rate
+        level = 0.9 if frame % 2 else 0.3
+        window.on_analyzer_levels_idle((level, 0.5))
+        assert area.levels == tuple(window.analyzer_levels)
+
+    assert area.draw_count == 30
+    assert 1 <= window.application.analyzer_count <= 10
+
+
+def test_spectrum_freeze_ignores_already_queued_levels_until_thawed(monkeypatch) -> None:
+    window = AnalyzerSignalWindow()
+    area = window.analyzer_area = AllocatedAnalyzerArea(900, 200)
+    queued = []
+    monkeypatch.setattr(window_analyzer.GLib, "idle_add", lambda callback: queued.append(callback))
+    window.on_analyzer_levels([0.8, 0.6])
+    window.analyzer_frozen = True
+    queued.pop()()
+    assert area.draw_count == 0
+    assert window.analyzer_levels == [0.0, 0.0]
+    window.analyzer_frozen = False
+    window.on_analyzer_levels([0.4, 0.2])
+    queued.pop()()
+    assert area.draw_count == 1
+    assert area.levels == pytest.approx((0.3, 0.15))
+
+
+def test_spectrum_skips_subpixel_changes_and_tracks_forced_draws() -> None:
+    window = AnalyzerAllocatedWindow(900, 200)
+    window.queue_analyzer_draw(force=True)
+    window.analyzer_levels[0] += 0.0001
+    window.queue_analyzer_draw()
+    assert window.analyzer_area.draw_count == 1
+    window.analyzer_levels[0] = 0.8
+    window.queue_analyzer_draw()
+    assert window.analyzer_area.draw_count == 2
+    window.queue_analyzer_draw()
+    assert window.analyzer_area.draw_count == 2
 
 
 def test_analyzer_preview_uses_frame_clock_tick_callback() -> None:
