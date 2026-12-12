@@ -1,4 +1,4 @@
-# NumPy 2.4.6 CPython 3.14 wheel URLs and SHA-256 hashes from PyPI for GNOME SDK 51.
+# NumPy 2.5.5 CPython 3.14 wheel URLs and SHA-256 hashes from PyPI for GNOME SDK 51.
 name: python3-dependencies
 buildsystem: simple
 build-commands: []
@@ -7,15 +7,15 @@ modules:
     buildsystem: simple
     build-commands:
       - pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}"
-        --prefix=${FLATPAK_DEST} "numpy==2.4.6" --no-build-isolation
+        --prefix=${FLATPAK_DEST} "numpy==2.5.5" --no-build-isolation
     sources:
       - type: file
-        url: https://files.pythonhosted.org/packages/f3/eb/ebffaa97dc55502df69584a8f0dcf07f69a3e0b3e2323670a2722db9aa39/numpy-2.4.6-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
-        sha256: a2c306dea656c12c68f51f4cea133cbe78ca7435eb28c735eac1d3ebe73be6e8
+        url: https://files.pythonhosted.org/packages/a4/1f/fcdce1061fba2bfb2e9bfda01fbd8132d5f7522a4f7c8e2b2f629d54ee38/numpy-2.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+        sha256: c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe
         only-arches:
           - x86_64
       - type: file
-        url: https://files.pythonhosted.org/packages/d5/91/64288395ee1799bd2e0b04a305dce9666da90c961e1f3fe982a05ee1c036/numpy-2.4.6-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl
-        sha256: 40fdc1ae7125e518ea98e53e69a4ebc27e1fd50510c47b7ea130cf21e5e1d42b
+        url: https://files.pythonhosted.org/packages/26/5b/5cd4b88a64bb57ca6d3bd6a9e057db445544a2179a2ebf985660e0454648/numpy-2.5.5-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl
+        sha256: cc6eb7502facce90349b4097a26821af224aaa0ab36e78304711cdb544352882
         only-arches:
           - aarch64

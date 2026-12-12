@@ -825,8 +825,6 @@ def run_controller_flow(
     audio_duration: float,
     idle_gap_seconds: float,
 ) -> None:
-    ensure_source_path()
-
     from mini_eq.routing import SystemWideEqController
 
     live.set_configured_default_sink_name(live.PRIMARY_SINK_NAME, timeout_seconds)
@@ -863,7 +861,7 @@ def run_controller_flow(
         controller.set_analyzer_enabled(False)
         if getattr(controller, "_graph_rate_monitor", None) is not None:
             expected_rate = int(os.environ.get("MINI_EQ_HEADLESS_PIPEWIRE_GRAPH_RATE", "48000"))
-            live.wait_for(
+            dispatch_until(
                 "controller processing clock with analyzer disabled",
                 lambda: controller.active_sample_rate() == expected_rate,
                 timeout_seconds,
@@ -1278,11 +1276,16 @@ def run_controller_flow(
 def start_pipewire_session(
     tmp_dir: Path, timeout_seconds: float
 ) -> tuple[subprocess.Popen[str], subprocess.Popen[str]]:
-    pipewire, wireplumber = live.start_pipewire_processes(tmp_dir)
-    live.wait_for_sink(live.PRIMARY_SINK_NAME, timeout_seconds)
-    live.wait_for_sink(live.ALT_SINK_NAME, timeout_seconds)
-    live.wait_for("WirePlumber default metadata", live.default_metadata_is_ready, timeout_seconds)
-    live.set_configured_default_sink_name(live.PRIMARY_SINK_NAME, timeout_seconds)
+    pipewire, wireplumber = live.start_pipewire_processes(tmp_dir, timeout_seconds)
+    try:
+        live.wait_for_sink(live.PRIMARY_SINK_NAME, timeout_seconds)
+        live.wait_for_sink(live.ALT_SINK_NAME, timeout_seconds)
+        live.wait_for("WirePlumber default metadata", live.default_metadata_is_ready, timeout_seconds)
+        live.set_configured_default_sink_name(live.PRIMARY_SINK_NAME, timeout_seconds)
+    except BaseException:
+        live.terminate_process(wireplumber, "WirePlumber")
+        live.terminate_process(pipewire, "PipeWire")
+        raise
     return pipewire, wireplumber
 
 
@@ -1293,6 +1296,9 @@ def run_helper(_args: argparse.Namespace) -> int:
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return HELPER_SKIP_EXIT_CODE
+
+    ensure_source_path()
+    from mini_eq.glib_utils import owned_main_context
 
     timeout_seconds = float(os.environ["MINI_EQ_HEADLESS_PIPEWIRE_TIMEOUT"])
     cycles = int(os.environ["MINI_EQ_HEADLESS_PIPEWIRE_CYCLES"])
@@ -1327,13 +1333,14 @@ def run_helper(_args: argparse.Namespace) -> int:
         os.environ["GSETTINGS_BACKEND"] = "memory"
 
         pipewire, wireplumber = start_pipewire_session(tmp_dir, timeout_seconds)
-        run_controller_flow(
-            tmp_dir=tmp_dir,
-            timeout_seconds=timeout_seconds,
-            cycles=cycles,
-            audio_duration=audio_duration,
-            idle_gap_seconds=idle_gap_seconds,
-        )
+        with owned_main_context():
+            run_controller_flow(
+                tmp_dir=tmp_dir,
+                timeout_seconds=timeout_seconds,
+                cycles=cycles,
+                audio_duration=audio_duration,
+                idle_gap_seconds=idle_gap_seconds,
+            )
     finally:
         live.terminate_process(wireplumber, "WirePlumber")
         live.terminate_process(pipewire, "PipeWire")

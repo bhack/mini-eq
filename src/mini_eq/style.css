@@ -16,6 +16,7 @@
     --mini-fader-scroller-bg: rgba(36, 48, 61, 0.055);
     --mini-utility-section-bg: rgba(25, 33, 43, 0.065);
     --mini-success-color: #20783b;
+    --mini-warning-color: #854b00;
     --mini-purple-color: #5b4aa6;
     --mini-danger-color: #b73c35;
     --mini-danger-soft-color: #8c2f2b;
@@ -38,6 +39,7 @@
     --mini-fader-scroller-bg: rgba(255, 255, 255, 0.018);
     --mini-utility-section-bg: rgba(18, 24, 33, 0.12);
     --mini-success-color: #75e493;
+    --mini-warning-color: #ffcb78;
     --mini-purple-color: #d8ccff;
     --mini-danger-color: #ffb3ad;
     --mini-danger-soft-color: #ffd2d0;
@@ -358,12 +360,12 @@ button.popover-action.destructive-action:not(:disabled) {
 }
 
 .headroom-state.headroom-tight {
-    color: var(--mini-danger-color);
+    color: var(--mini-warning-color);
 }
 
 .headroom-peak-chip.headroom-tight {
-    background-color: rgba(255, 92, 80, 0.12);
-    color: var(--mini-danger-color);
+    background-color: rgba(226, 148, 32, 0.15);
+    color: var(--mini-warning-color);
 }
 
 .headroom-state.headroom-risk {

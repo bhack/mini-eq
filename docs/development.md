@@ -87,11 +87,11 @@ Install the Python package after the system packages are present:
 ```bash
 python3 -m venv /tmp/mini-eq-pwg-build
 /tmp/mini-eq-pwg-build/bin/python -m pip install --upgrade pip
-/tmp/mini-eq-pwg-build/bin/python -m pip wheel 'pipewire-gobject>=0.3.10,<0.4' -w /tmp/mini-eq-wheelhouse
+/tmp/mini-eq-pwg-build/bin/python -m pip wheel 'pipewire-gobject>=0.3.11,<0.4' -w /tmp/mini-eq-wheelhouse
 
 python3 -m venv --system-site-packages ~/.local/share/mini-eq/venv
 ~/.local/share/mini-eq/venv/bin/python -m pip install --upgrade pip
-~/.local/share/mini-eq/venv/bin/python -m pip install --no-index --find-links /tmp/mini-eq-wheelhouse 'pipewire-gobject>=0.3.10,<0.4'
+~/.local/share/mini-eq/venv/bin/python -m pip install --no-index --find-links /tmp/mini-eq-wheelhouse 'pipewire-gobject>=0.3.11,<0.4'
 ~/.local/share/mini-eq/venv/bin/python -m pip install mini-eq
 ~/.local/share/mini-eq/venv/bin/mini-eq --check-deps
 ~/.local/share/mini-eq/venv/bin/mini-eq
@@ -159,6 +159,17 @@ PipeWire/WirePlumber graph with synthetic playback and AT-SPI UI driving:
 ```bash
 python3 tools/check_live_ui_runtime.py --timeout 35 --cycles 1
 MINI_EQ_RUN_LIVE_UI=1 python3 -m pytest tests/test_mini_eq_live_ui_runtime.py -q
+```
+
+To test a delayed output at login, start Mini EQ hidden and let the smoke
+create the output after the app starts waiting. The first command follows
+the system default. The second checks an explicitly selected output.
+Run these checks one at a time with other Mini EQ instances closed, including
+Flatpak tests. The single-instance check can see apps on other session buses.
+
+```bash
+python3 tools/check_live_ui_runtime.py --simulate-startup-routing-race default
+python3 tools/check_live_ui_runtime.py --simulate-startup-routing-race pinned
 ```
 
 These integration smokes are intentionally separate from the default pytest

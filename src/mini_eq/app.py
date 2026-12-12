@@ -26,7 +26,7 @@ from .cli import parse_args
 from .core import AudioBackendError
 from .dbus_control import MiniEqDbusControl, call_present_window
 from .desktop_integration import APP_ICON_NAME, APP_ID, install_app_icon, install_desktop_integration
-from .glib_utils import destroy_glib_source
+from .glib_utils import destroy_glib_source, owned_main_context
 from .instance import MiniEqAlreadyRunningError, MiniEqInstanceGuard
 from .pipewire_backend import PipeWireBackendError
 from .routing import SystemWideEqController
@@ -350,6 +350,7 @@ class MiniEqApplication(Adw.Application):
         Adw.Application.do_shutdown(self)
 
 
+@owned_main_context()
 def run_headless(args: Namespace) -> int:
     if args.duration is not None and args.duration > 0:
         duration_ms = int(args.duration * 1000)
@@ -454,11 +455,10 @@ def run_from_args(args: Namespace) -> int:
         for stale in instance_guard.cleaned_filter_chains:
             print(f"removed stale Mini EQ filter-chain pid {stale.pid}", file=sys.stderr)
 
-        Adw.init()
-
         if args.headless:
             return run_headless(args)
 
+        Adw.init()
         app = MiniEqApplication(args, startup_notification_id=startup_notification_id)
         return app.run([sys.argv[0]])
 

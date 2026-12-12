@@ -95,6 +95,7 @@ export MINI_EQ_FLATPAK_INSTALL_REF="$install_ref"
 export MINI_EQ_FLATPAK_EXPECT_VERSION="$expect_version"
 export MINI_EQ_FLATHUB_URL="$flathub_url"
 export MINI_EQ_FLATPAK_BUILDER_REF="$builder_ref"
+export MINI_EQ_WP_CONFIG_HOME="$(cd "$(dirname "$0")" && pwd)/runtime-smoke"
 
 if [[ "$runtime_dir" != "/run/user/$(id -u)" ]]; then
   export MINI_EQ_FLATPAK_RUN_ARGS="--filesystem=$runtime_dir/pipewire-0:ro --env=PIPEWIRE_RUNTIME_DIR=$runtime_dir ${MINI_EQ_FLATPAK_RUN_ARGS:-}"
@@ -103,7 +104,9 @@ fi
 dbus-run-session -- bash <<'SH'
 set -euo pipefail
 
-flatpak remote-add --if-not-exists --user flathub "$MINI_EQ_FLATHUB_URL"
+if [[ "$MINI_EQ_FLATPAK_BUILD" == "1" || "$MINI_EQ_FLATPAK_INSTALL_REMOTE" == "1" ]]; then
+  flatpak remote-add --if-not-exists --user flathub "$MINI_EQ_FLATHUB_URL"
+fi
 
 if [[ "$MINI_EQ_FLATPAK_BUILD" == "1" ]]; then
   flatpak install --user -y flathub "$MINI_EQ_FLATPAK_BUILDER_REF"
@@ -128,14 +131,19 @@ if [[ -n "$MINI_EQ_FLATPAK_EXPECT_VERSION" ]]; then
   fi
 fi
 
+# Keep inherited client overrides from pointing probes at a different graph.
+export PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR"
+unset PIPEWIRE_REMOTE
 pipewire >"$XDG_RUNTIME_DIR/pipewire.log" 2>&1 &
 pipewire_pid=$!
-wireplumber >"$XDG_RUNTIME_DIR/wireplumber.log" 2>&1 &
-wireplumber_pid=$!
+wireplumber_pid=""
 
 cleanup_processes() {
-  kill "$wireplumber_pid" "$pipewire_pid" 2>/dev/null || true
-  wait "$wireplumber_pid" 2>/dev/null || true
+  if [[ -n "$wireplumber_pid" ]]; then
+    kill "$wireplumber_pid" 2>/dev/null || true
+    wait "$wireplumber_pid" 2>/dev/null || true
+  fi
+  kill "$pipewire_pid" 2>/dev/null || true
   wait "$pipewire_pid" 2>/dev/null || true
 }
 
@@ -158,15 +166,31 @@ for _ in $(seq 1 200); do
     { pw-dump 2>/dev/null || true; } \
       | jq -r 'first(.[] | select(.type=="PipeWire:Interface:Node" and .info.props["node.name"]=="ci_null_sink") | .id) // empty' 2>/dev/null
   )"
-  if [[ -n "$ci_sink_id" ]] && wpctl set-default "$ci_sink_id" >/dev/null 2>&1; then
-    default_set=true
-    break
+  if [[ -n "$ci_sink_id" ]]; then
+    # PipeWire creates the static sink itself. Starting WirePlumber earlier
+    # can make its first connection fail and the session manager exit.
+    if [[ -z "$wireplumber_pid" ]]; then
+      XDG_STATE_HOME="$XDG_CONFIG_HOME/state" XDG_CONFIG_HOME="$MINI_EQ_WP_CONFIG_HOME" \
+        wireplumber >"$XDG_RUNTIME_DIR/wireplumber.log" 2>&1 &
+      wireplumber_pid=$!
+    fi
+    if wpctl set-default "$ci_sink_id" >/dev/null 2>&1; then
+      default_set=true
+      break
+    fi
   fi
   sleep 0.1
 done
 
+if [[ -z "$wireplumber_pid" ]]; then
+  echo "timed out waiting for PipeWire to create ci_null_sink" >&2
+  dump_logs
+  exit 1
+fi
+
 if [[ "$default_set" != true ]]; then
   echo "failed to set ci_null_sink as the default PipeWire sink"
+  dump_logs
   exit 1
 fi
 

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import array
+import os
 import subprocess
 import sys
 import wave
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -51,6 +53,43 @@ def test_drain_main_context_limits_continuous_pending_events() -> None:
     headless.drain_main_context(context, max_iterations=3)
 
     assert context.iterations == 3
+
+
+def test_headless_flow_owns_context_even_between_dispatches(monkeypatch) -> None:
+    from gi.repository import GLib
+
+    context = GLib.MainContext.default()
+    monkeypatch.setattr(os, "environ", {})
+    for key in ("TIMEOUT", "CYCLES", "AUDIO_DURATION", "IDLE_GAP", "GRAPH_RATE"):
+        monkeypatch.setenv(f"MINI_EQ_HEADLESS_PIPEWIRE_{key}", "1")
+    monkeypatch.setattr(headless, "require_tool", Mock())
+    monkeypatch.setattr(headless, "start_pipewire_session", Mock(return_value=(None, None)))
+
+    def run_flow(**_kwargs):
+        assert context.is_owner()
+        headless.drain_main_context(context)
+        assert context.is_owner()
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(headless, "run_controller_flow", run_flow)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        headless.run_helper(None)
+    assert not context.is_owner()
+
+
+def test_headless_session_reaps_both_daemons_if_default_sink_setup_fails(monkeypatch, tmp_path) -> None:
+    pipewire, wireplumber = object(), object()
+    monkeypatch.setattr(headless.live, "start_pipewire_processes", Mock(return_value=(pipewire, wireplumber)))
+    monkeypatch.setattr(headless.live, "wait_for_sink", Mock())
+    monkeypatch.setattr(headless.live, "default_metadata_is_ready", lambda: True)
+    monkeypatch.setattr(headless.live, "set_configured_default_sink_name", Mock(side_effect=RuntimeError("no sink")))
+    terminate = Mock()
+    monkeypatch.setattr(headless.live, "terminate_process", terminate)
+
+    with pytest.raises(RuntimeError, match="no sink"):
+        headless.start_pipewire_session(tmp_path, 1)
+
+    assert terminate.call_args_list == [call(wireplumber, "WirePlumber"), call(pipewire, "PipeWire")]
 
 
 def test_headless_runtime_recognizes_active_processing_path(monkeypatch) -> None:

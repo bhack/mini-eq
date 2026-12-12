@@ -26,7 +26,7 @@ def format_headroom_peak_db(peak_db: float) -> str:
         return f">{HEADROOM_METER_MAX_DB:+.0f} dB"
     if peak_db < HEADROOM_METER_MIN_DB:
         return f"<{abs(HEADROOM_METER_MIN_DB):.0f} dB"
-    if peak_db < HEADROOM_RISK_LIMIT_DB:
+    if peak_db <= HEADROOM_RISK_LIMIT_DB:
         return f"{abs(peak_db):.1f} dB"
     return f"{peak_db:+.1f} dB"
 
@@ -81,7 +81,6 @@ class MiniEqWindowHeadroomMixin:
 
         self.headroom_detail_label = Gtk.Label(xalign=0.0)
         self.headroom_detail_label.add_css_class("headroom-detail")
-        self.headroom_detail_label.add_css_class("dim-label")
         self.headroom_detail_label.set_width_chars(27)
         self.headroom_detail_label.set_ellipsize(Pango.EllipsizeMode.END)
         panel.append(self.headroom_detail_label)

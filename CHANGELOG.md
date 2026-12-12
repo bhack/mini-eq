@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.12 - 2026-12-12
+
+- Use less CPU when the window is hidden while keeping the GNOME panel meter
+  and loudness measurements active.
+- Retry audio routing when the output device appears late at login.
+- Keep frequency and Q labels visible even in a short window.
+- Update the Flatpak to PipeWire modules 1.6.12, pipewire-gobject 0.3.11 and
+  NumPy 2.5.5.
+
 ## 0.8.11 - 2026-11-16
 
 - Adjust left/right balance with the Balance button next to the output

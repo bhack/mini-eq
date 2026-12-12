@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -135,3 +139,60 @@ def test_flatpak_runtime_smoke_tolerates_pipewire_startup_race() -> None:
     assert "first(.[] | select(" in script
     assert "| head -n 1" not in script
     assert 'idle_gap="${MINI_EQ_FLATPAK_SMOKE_IDLE_GAP:-8}"' in script
+
+
+@pytest.mark.parametrize("sink_ready", [True, False])
+def test_flatpak_smoke_waits_for_sink_before_starting_wireplumber(tmp_path: Path, sink_ready: bool) -> None:
+    def stub(command: str, body: str) -> None:
+        path = tmp_path / command
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o700)
+
+    stub("dbus-run-session", 'shift; exec "$@"')
+    stub("flatpak", 'test "$1" = info')
+    for tool in ("pw-cat", "pw-metadata"):
+        stub(tool, "exit 0")
+    stub("seq", "echo 1 2 3 4")
+    stub("pipewire", "echo $$ > pipewire.pid; exec sleep 5")
+    # Fail the first probe. Later probes may expose a sink ID through the stubbed jq.
+    stub(
+        "pw-dump",
+        'test "$PIPEWIRE_RUNTIME_DIR" = "$XDG_RUNTIME_DIR" && test -z "$PIPEWIRE_REMOTE" || exit 1\n'
+        'if [ ! -f probed ]; then touch probed; exit 1; fi\n[ "$READY" = 1 ] && touch ready && echo 23',
+    )
+    stub("jq", "cat")
+    stub(
+        "wireplumber",
+        'echo $$ >> wireplumber.pid; test -f ready && test "$XDG_STATE_HOME" = "$MINI_EQ_CONFIG_HOME/state" || exit 1\n'
+        'test -f "$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d/90-mini-eq-private.conf" || exit 1\n'
+        "touch connected; exec sleep 5",
+    )
+    stub("wpctl", 'test -f connected && test "$*" = "set-default 23"')
+    stub("python3", "touch smoke")
+
+    result = subprocess.run(
+        ["bash", ROOT / "tools/run_flatpak_runtime_smoke_ci.sh"],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}:{os.defpath}",
+            "MINI_EQ_RUNTIME_DIR": str(tmp_path / "runtime"),
+            "MINI_EQ_CONFIG_HOME": str(tmp_path / "config"),
+            "MINI_EQ_FLATPAK_BUILD": "0",
+            "PIPEWIRE_RUNTIME_DIR": "/host",
+            "PIPEWIRE_REMOTE": "other",
+            "READY": str(int(sink_ready)),
+        },
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+
+    assert result.returncode == (0 if sink_ready else 1), result.stdout + result.stderr
+    if not sink_ready:
+        assert "timed out waiting for PipeWire" in result.stderr
+    assert (tmp_path / "smoke").exists() is sink_ready
+    assert (tmp_path / "pipewire.pid").exists()
+    assert (tmp_path / "wireplumber.pid").exists() is sink_ready
+    for pid_file in tmp_path.glob("*.pid"):
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), 0)

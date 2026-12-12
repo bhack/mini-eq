@@ -164,6 +164,7 @@ class MiniEqWindow(
         self.preset_model = Gtk.StringList.new([])
         self.updating_output_combo = False
         self.updating_preset_combo = False
+        self.balance_save_source_id = 0
         self.ui_shutting_down = False
         self.current_preset_name: str | None = None
         self.saved_preset_signature = self.controller.state_signature()
@@ -484,6 +485,9 @@ class MiniEqWindow(
 
         self.ui_shutting_down = True
         self.controller.shutting_down = True
+        if self.balance_save_source_id > 0:
+            destroy_glib_source(self.balance_save_source_id)
+            self.save_pending_output_balance()
         if self.startup_ready_source_id > 0:
             destroy_glib_source(self.startup_ready_source_id)
             self.startup_ready_source_id = 0

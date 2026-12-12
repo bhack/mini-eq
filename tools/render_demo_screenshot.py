@@ -106,7 +106,7 @@ class DemoScreenshotApplication(Adw.Application):
         self.window.current_preset_name = DEMO_PRESET_NAME
         self.window.saved_preset_signature = self.controller.state_signature()
         self.window.analyzer_enabled = True
-        self.window.analyzer_display_gain_db = 24.0
+        self.window.analyzer_display_gain_db = 0.0
         self.window.analyzer_levels = demo_analyzer_levels()
         self.window.analyzer_loudness_snapshot = demo_analyzer_loudness()
         self.window.analyzer_session_max_shortterm_lufs = -11.8
@@ -115,12 +115,19 @@ class DemoScreenshotApplication(Adw.Application):
         self.window.set_visible(True)
         self.window.present()
         self.window.schedule_startup_ready()
+        # Give startup's idle handler a chance to route even on a cold first frame.
+        GLib.idle_add(self.schedule_capture, priority=GLib.PRIORITY_LOW)
+
+    def schedule_capture(self) -> bool:
         GLib.timeout_add(self.delay_ms, self.on_capture_timeout)
+        return False
 
     def on_capture_timeout(self) -> bool:
         if self.window is None:
             raise RuntimeError("window is not available")
 
+        # A single demo frame has no audio stream to replenish it between GTK ticks.
+        self.window.stop_analyzer_preview(stop_backend=False)
         self.window.analyzer_enabled = True
         self.window.analyzer_levels = demo_analyzer_levels()
         self.window.analyzer_loudness_snapshot = demo_analyzer_loudness()

@@ -159,7 +159,11 @@ class SystemWideEqController:
             self.output_analyzer: OutputSpectrumAnalyzer | None = None
             self.analyzer_response_speed = ANALYZER_RESPONSE_DEFAULT
             self.analyzer_spectrum_enabled = True
+            self.analyzer_spectrum_background = False
 
+            # At login the registry can be ready before the first output appears.
+            if not self.output_sink:
+                raise AudioBackendError("output sink not found: no audio outputs available")
             if not self.is_valid_output_sink(self.output_sink):
                 raise AudioBackendError("output sink cannot be a Mini EQ virtual sink")
 
@@ -202,10 +206,11 @@ class SystemWideEqController:
         if self.output_analyzer is not None:
             self.output_analyzer.set_loudness_callback(callback)
 
-    def set_analyzer_spectrum_enabled(self, enabled: bool) -> None:
+    def set_analyzer_spectrum_enabled(self, enabled: bool, *, background: bool = False) -> None:
         self.analyzer_spectrum_enabled = bool(enabled)
+        self.analyzer_spectrum_background = background
         if self.output_analyzer is not None:
-            self.output_analyzer.set_spectrum_enabled(enabled)
+            self.output_analyzer.set_spectrum_enabled(enabled, background=background)
 
     def list_sinks(self) -> list[PipeWireNode]:
         return self.output_backend.list_audio_sinks()
@@ -347,7 +352,10 @@ class SystemWideEqController:
         self.output_analyzer.set_levels_callback(self.analyzer_levels_callback)
         self.output_analyzer.set_loudness_callback(self.analyzer_loudness_callback)
         self.output_analyzer.set_response_speed(self.analyzer_response_speed)
-        self.output_analyzer.set_spectrum_enabled(getattr(self, "analyzer_spectrum_enabled", True))
+        self.output_analyzer.set_spectrum_enabled(
+            getattr(self, "analyzer_spectrum_enabled", True),
+            background=getattr(self, "analyzer_spectrum_background", False),
+        )
         return self.output_analyzer
 
     def prepare_output_analyzer(self) -> bool:
@@ -398,52 +406,39 @@ class SystemWideEqController:
                 self.follow_default_output = False
             return
 
-        if sink_name == self.output_sink:
-            if explicit:
-                self.follow_default_output = False
-
-            self.invalidate_output_preset_target()
-            output_sink = self.get_sink(sink_name)
-            if output_sink is None:
-                return
-            layout_changed = self.update_output_layout(output_sink)
-
-            self.refresh_output_route_param_monitor()
-            if self.stream_router is not None:
-                self.stream_router.set_output_sink_name(sink_name)
-            if self.output_analyzer is not None:
-                self.output_analyzer.set_output_sink_name(sink_name, output_sink.node_description)
-
-            if layout_changed or not (
-                self.filter_output_already_targets_sink(output_sink) or self.retarget_filter_output()
-            ):
-                self.restart_engine()
-            return
-
-        if not self.is_valid_output_sink(sink_name):
+        same_name = sink_name == self.output_sink
+        if not same_name and not self.is_valid_output_sink(sink_name):
             raise AudioBackendError("output sink cannot point to a Mini EQ virtual sink")
 
         output_sink = self.get_sink(sink_name)
-        if output_sink is None:
+        if output_sink is None and not same_name:
             raise AudioBackendError(f"output sink not found: {sink_name}")
 
         if explicit:
             self.follow_default_output = False
 
+        self.invalidate_output_preset_target()
+        if output_sink is None:
+            # Keep a pinned output selected while its device is being recreated.
+            return
+
         self.output_sink = sink_name
         layout_changed = self.update_output_layout(output_sink)
-        self.invalidate_output_preset_target()
         self.refresh_output_route_param_monitor()
         if self.stream_router is not None:
             self.stream_router.set_output_sink_name(sink_name)
         if self.output_analyzer is not None:
             self.output_analyzer.set_output_sink_name(sink_name, output_sink.node_description)
 
+        # A device can return under the same name with a new serial or channel layout.
+        if same_name and not layout_changed and self.filter_output_already_targets_sink(output_sink):
+            return
+
         # The playback adapter needs a fresh negotiation when switching between
         # mono and stereo. Restarting DSP keeps the player-facing sink alive.
         if layout_changed or not self.retarget_filter_output():
             self.restart_engine()
-        if explicit:
+        if explicit and not same_name:
             self.schedule_output_event_refresh()
 
     def update_output_layout(self, sink: PipeWireNode) -> bool:

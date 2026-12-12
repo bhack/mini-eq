@@ -158,6 +158,10 @@ class DemoController:
     def set_analyzer_loudness_callback(self, callback) -> None:
         self.analyzer_loudness_callback = callback
 
+    def set_analyzer_spectrum_enabled(self, enabled: bool, *, background: bool = False) -> None:
+        # The demo draws a fixed spectrum and has no capture thread to throttle.
+        pass
+
     def set_analyzer_enabled(self, enabled: bool) -> bool:
         self.analyzer_enabled = enabled
         if enabled and self.analyzer_loudness_callback is not None:

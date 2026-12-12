@@ -38,7 +38,6 @@ class MiniEqWindowUtilityPaneMixin:
         self.current_curve_state_label.set_hexpand(True)
         self.current_curve_state_label.set_width_chars(1)
         self.current_curve_state_label.set_max_width_chars(28)
-        self.current_curve_state_label.add_css_class("dim-label")
         self.current_curve_state_label.add_css_class("current-curve-label")
         self.current_curve_state_label.set_ellipsize(Pango.EllipsizeMode.END)
         set_accessible_label(self.current_curve_state_label, "Running Curve")
@@ -67,7 +66,6 @@ class MiniEqWindowUtilityPaneMixin:
         preset_section.append(preset_row)
 
         self.output_scope_state_label.set_hexpand(True)
-        self.output_scope_state_label.add_css_class("dim-label")
         self.output_scope_state_label.add_css_class("output-scope-state-label")
         self.output_scope_state_label.set_ellipsize(Pango.EllipsizeMode.END)
         set_accessible_label(self.output_scope_state_label, "Auto Preset Scope")

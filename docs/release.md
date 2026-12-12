@@ -100,6 +100,30 @@ graph behaves correctly. Treat their claims narrowly:
   on host devices, real music playback, WirePlumber policy, or analyzer
   behavior users can perceive.
 
+## Check Runtime Dependencies
+
+Before preparing a release, review the Flatpak pins against upstream Git tags,
+PyPI and Flathub. This read-only check needs network access, Git and a
+configured Flathub remote.
+
+```bash
+python3 tools/check_dependency_updates.py
+```
+
+Review available updates separately from the release preflight. A newer
+version is advisory. If a source is unavailable, the command returns a
+nonzero status and still reports the other dependencies.
+
+- Check the PipeWire stable series for the bundled modules. The desktop
+  provides the PipeWire server and WirePlumber.
+- For pipewire-gobject, verify the published tag and its peeled commit. Keep
+  the Flatpak pin, Python requirement, runtime check and CI versions aligned.
+- For GNOME runtime changes, confirm the SDK Python ABI before refreshing
+  NumPy wheel URLs and SHA-256 hashes for both x86_64 and aarch64. Keep the
+  Python package compatible with the supported interpreter range.
+
+Validate changed dependencies with the package and runtime checks above.
+
 ## Prepare Version
 
 Set the release version once for the shell session:

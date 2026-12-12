@@ -117,8 +117,8 @@ modules:
     sources:
       - type: git
         url: https://gitlab.freedesktop.org/pipewire/pipewire.git
-        tag: 1.6.10
-        commit: f9d6cbc99c354b9b0ad1d37245dc3ab0fb9f9171
+        tag: 1.6.12
+        commit: d3069f761fe7d6e54980d55d59de22ce8cdf6bb4
 
   - name: pipewire-gobject
     buildsystem: meson
@@ -128,8 +128,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/bhack/pipewire-gobject.git
-        tag: 0.3.10
-        commit: a9d652f0f2abdba0ab7dcba12e52835f679d24a4
+        tag: 0.3.11
+        commit: 29eaf5aa94ac130fa1d521bf4db7caee6b04ccf8
 
   - python3-dependencies.yaml
 

@@ -304,7 +304,7 @@ def test_focus_summary_keeps_selected_band_visible_when_system_eq_is_off() -> No
 
     window.update_focus_summary()
 
-    assert window.focus_label.text == "Band 1 • 32 • +1.8 dB"
+    assert window.focus_label.text == "Band 1 • 32 Hz • +1.8 dB"
     assert window.band_count_label.text == "Bell"
     assert window.band_count_label.visible is True
     assert "System-wide EQ is off." in window.focus_label.tooltip

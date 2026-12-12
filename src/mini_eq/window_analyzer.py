@@ -9,8 +9,10 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 from .analyzer import (
+    ANALYZER_BACKGROUND_INTERVAL_MS,
     ANALYZER_DISPLAY_GAIN_MAX,
     ANALYZER_DISPLAY_GAIN_MIN,
+    ANALYZER_INTERVAL_MS,
     AnalyzerLoudnessSnapshot,
     analyzer_level_to_display_norm,
 )
@@ -25,8 +27,7 @@ ANALYZER_PREVIEW_INTERVAL_S = 1.0 / 30.0
 ANALYZER_PREVIEW_INTERVAL_MS = 33
 ANALYZER_ATTACK_SMOOTHING_MAX = 0.25
 ANALYZER_PIXEL_REDRAW_THRESHOLD = 1.0
-CONTROL_ANALYZER_EMIT_INTERVAL_SECONDS = 0.10
-ANALYZER_BACKGROUND_DECAY_INTERVAL_MS = 100
+CONTROL_ANALYZER_EMIT_INTERVAL_SECONDS = ANALYZER_BACKGROUND_INTERVAL_MS / 1000.0
 LOUDNESS_METER_MIN_LUFS = -60.0
 LOUDNESS_METER_MAX_LUFS = 0.0
 
@@ -189,7 +190,6 @@ class MiniEqWindowAnalyzerMixin:
             self.refresh_after_monitor_state_changed(monitor_visibility_changed=True)
             return
 
-        self.sync_analyzer_spectrum_enabled()
         self.sync_analyzer_preview_clock()
 
     def stop_analyzer_preview(self, *, stop_backend: bool = True) -> None:
@@ -222,18 +222,12 @@ class MiniEqWindowAnalyzerMixin:
         self.analyzer_preview_source_id = GLib.timeout_add(ANALYZER_PREVIEW_INTERVAL_MS, self.on_analyzer_preview_tick)
         self.analyzer_preview_uses_tick_callback = False
 
-    def sync_analyzer_spectrum_enabled(self) -> None:
-        callback = getattr(self.controller, "set_analyzer_spectrum_enabled", None)
-        if callable(callback):
-            callback(not self.analyzer_frozen)
-
     def sync_analyzer_preview_clock(self) -> None:
-        if (
-            not getattr(self, "ui_shutting_down", False)
-            and self.analyzer_enabled
-            and not self.analyzer_frozen
-            and self.analyzer_area_is_drawable()
-        ):
+        active = self.analyzer_enabled and not getattr(self, "ui_shutting_down", False)
+        drawable = self.analyzer_area_is_drawable()
+        if active:
+            self.controller.set_analyzer_spectrum_enabled(not self.analyzer_frozen, background=not drawable)
+        if active and not self.analyzer_frozen and drawable:
             decay_source_id = getattr(self, "analyzer_background_decay_source_id", 0)
             if decay_source_id > 0:
                 destroy_glib_source(decay_source_id)
@@ -261,7 +255,7 @@ class MiniEqWindowAnalyzerMixin:
         # A hidden window has no animation clock. Keep the Shell meter's
         # stale-data decay at its 10 Hz publication cadence instead.
         self.analyzer_background_decay_source_id = GLib.timeout_add(
-            ANALYZER_BACKGROUND_DECAY_INTERVAL_MS, self.on_background_analyzer_decay
+            ANALYZER_BACKGROUND_INTERVAL_MS, self.on_background_analyzer_decay
         )
 
     def on_background_analyzer_decay(self) -> bool:
@@ -275,9 +269,13 @@ class MiniEqWindowAnalyzerMixin:
             return False
         now = GLib.get_monotonic_time() / 1_000_000.0
         if now - self.analyzer_last_frame_time < 0.18:
+            # PipeWire may deliver a frame just before the 100 ms signal limit.
+            # Publish it on this tick instead of dropping every other update.
+            if self.analyzer_last_frame_time > getattr(self, "control_analyzer_last_emit_time", 0.0):
+                self.maybe_emit_control_analyzer_levels_changed(now)
             return True
         keep_running = self.decay_analyzer_levels(
-            now, interval_scale=ANALYZER_BACKGROUND_DECAY_INTERVAL_MS / 1000.0 / ANALYZER_PREVIEW_INTERVAL_S
+            now, interval_scale=CONTROL_ANALYZER_EMIT_INTERVAL_SECONDS / ANALYZER_PREVIEW_INTERVAL_S
         )
         if not keep_running:
             self.analyzer_background_decay_source_id = 0
@@ -411,17 +409,21 @@ class MiniEqWindowAnalyzerMixin:
         if len(levels) != len(self.analyzer_levels):
             self.analyzer_levels = [0.0] * len(levels)
 
+        now = GLib.get_monotonic_time() / 1_000_000.0
+        attack = min(self.analyzer_smoothing, ANALYZER_ATTACK_SMOOTHING_MAX)
+        release = self.analyzer_smoothing
+        if hasattr(self, "analyzer_area") and not self.analyzer_area_is_drawable():
+            # Overlapping spectra can arrive faster than the Shell signal cadence.
+            elapsed_ms = (now - self.analyzer_last_frame_time) * 1000.0
+            scale = clamp(elapsed_ms, ANALYZER_INTERVAL_MS, ANALYZER_BACKGROUND_INTERVAL_MS) / ANALYZER_INTERVAL_MS
+            attack **= scale
+            release **= scale
         for index, value in enumerate(levels):
             current = self.analyzer_levels[index]
             target = float(value)
-            smoothing = (
-                min(self.analyzer_smoothing, ANALYZER_ATTACK_SMOOTHING_MAX)
-                if target > current
-                else self.analyzer_smoothing
-            )
+            smoothing = attack if target > current else release
             self.analyzer_levels[index] = (current * smoothing) + (target * (1.0 - smoothing))
 
-        now = GLib.get_monotonic_time() / 1_000_000.0
         self.analyzer_last_frame_time = now
         self.schedule_background_analyzer_decay()
         self.queue_analyzer_draw()
@@ -588,7 +590,6 @@ class MiniEqWindowAnalyzerMixin:
             return False
 
         self.analyzer_frozen = frozen
-        self.sync_analyzer_spectrum_enabled()
         self.sync_analyzer_preview_clock()
         self.refresh_after_monitor_state_changed()
         return True

@@ -135,10 +135,11 @@ def run_helper() -> int:
         live.require_tool(tool)
     head.ensure_source_path()
     from mini_eq.core import FILTER_TYPES, inactive_eq_bands
+    from mini_eq.glib_utils import owned_main_context
     from mini_eq.routing import SystemWideEqController
 
     pw = wp = pulse = playback = controller = player = None
-    with tempfile.TemporaryDirectory(prefix="mini-eq-mpris-runtime-") as directory:
+    with tempfile.TemporaryDirectory(prefix="mini-eq-mpris-runtime-") as directory, owned_main_context():
         root = Path(directory)
         for name in ("runtime", "config", "data", "cache"):
             (root / name).mkdir(mode=0o700)
@@ -151,15 +152,6 @@ def run_helper() -> int:
             os.environ[key] = str(root / name)
         os.environ["PULSE_SERVER"] = "unix:" + str(root / "runtime/pulse/native")
         live.write_pipewire_config(root / "config")
-        # The private graph must not enumerate or compete with host devices.
-        wp_config = root / "config/wireplumber/wireplumber.conf.d"
-        wp_config.mkdir(parents=True)
-        (wp_config / "10-private-audio.conf").write_text(
-            "wireplumber.profiles = { main = { "
-            "monitor.alsa = disabled monitor.bluez = disabled "
-            "monitor.v4l2 = disabled monitor.libcamera = disabled } }\n",
-            encoding="utf-8",
-        )
         with (root / "pulse.log").open("w") as pulse_log, (root / "player.log").open("w") as player_log:
             try:
                 pw, wp = head.start_pipewire_session(root, 15)

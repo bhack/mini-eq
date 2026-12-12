@@ -23,6 +23,19 @@ def test_ci_scope_classifies_tooling_and_release_metadata_changes() -> None:
     }
 
 
+def test_ci_checks_dependency_tool_without_building_flatpak() -> None:
+    scopes = release_gates.classify_ci_scopes(["tools/check_dependency_updates.py"])
+    assert scopes["test"] and scopes["tooling"]
+    assert not scopes["flatpak"]
+
+
+def test_ci_runs_tests_for_private_wireplumber_profile_changes() -> None:
+    profile = "tools/runtime-smoke/wireplumber/wireplumber.conf.d/90-mini-eq-private.conf"
+    scopes = release_gates.classify_ci_scopes([profile])
+
+    assert scopes["test"] and scopes["tooling"]
+
+
 def test_ci_scope_classifies_flatpak_runtime_paths() -> None:
     scopes = release_gates.classify_ci_scopes(["src/mini_eq/routing.py", "tools/release_gates.py"])
 

@@ -87,8 +87,9 @@ class FakeAnalyzerController:
         self.enabled_values.append(enabled)
         return self.start_result
 
-    def set_analyzer_spectrum_enabled(self, enabled: bool) -> None:
+    def set_analyzer_spectrum_enabled(self, enabled: bool, *, background: bool = False) -> None:
         self.spectrum_enabled = enabled
+        self.background = background
 
 
 class TickAnalyzerArea:
@@ -441,10 +442,46 @@ def test_analyzer_hidden_clock_stops_but_capture_continues() -> None:
     assert window.analyzer_area.removed_ids == [42]
     assert window.analyzer_preview_source_id == 0
     assert window.controller.enabled_values == [True]
+    assert window.controller.background is True
+    assert window.controller.spectrum_enabled is True
     window.analyzer_area.mapped = True
     window.on_analyzer_visibility_changed()
+    assert window.controller.background is False
     assert window.analyzer_preview_source_id == 42
     assert window.controller.enabled_values == [True]
+
+
+def test_hidden_start_and_thaw_keep_background_rate_without_restarting_capture() -> None:
+    window = AnalyzerPreviewWindow()
+    window.analyzer_area.mapped = False
+    window.start_analyzer_preview()
+    assert window.controller.background
+    window.on_analyzer_freeze_changed(FakeSwitch(True), None)
+    assert not window.controller.spectrum_enabled
+    window.on_analyzer_freeze_changed(FakeSwitch(False), None)
+    assert window.controller.background and window.controller.spectrum_enabled
+    assert window.analyzer_preview_source_id == 0
+    assert window.controller.enabled_values == [True]
+
+
+@pytest.mark.parametrize("elapsed_ms", [43, 85, 100])
+def test_hidden_analyzer_retries_early_frame_without_duplicate_shell_signals(monkeypatch, elapsed_ms) -> None:
+    window = AnalyzerSignalWindow()
+    window.analyzer_area = UnmappedAnalyzerArea()
+    window.analyzer_levels = [0.0, 1.0]
+    window.analyzer_last_frame_time = 1.098 - elapsed_ms / 1000.0
+    window.control_analyzer_last_emit_time = 1.0
+    times = iter([1_098_000, 1_103_000, 1_204_000])
+    monkeypatch.setattr(window_analyzer.GLib, "get_monotonic_time", lambda: next(times))
+    monkeypatch.setattr(window_analyzer.GLib, "timeout_add", lambda *_args: 77)
+    window.on_analyzer_levels_idle((1.0, 0.0))
+    scale = elapsed_ms / analyzer.ANALYZER_INTERVAL_MS
+    assert window.analyzer_levels == pytest.approx([1.0 - 0.25**scale, 0.5**scale])
+    assert window.application.analyzer_count == 0
+    assert window.on_background_analyzer_decay()
+    assert window.application.analyzer_count == 1
+    assert window.on_background_analyzer_decay()
+    assert window.application.analyzer_count == 1
 
 
 def test_analyzer_freeze_stops_clock_and_fft_then_resumes() -> None:

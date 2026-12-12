@@ -3,56 +3,8 @@ from __future__ import annotations
 import argparse
 import sys
 
+from mini_eq.deps import pwg_compatibility_error
 from mini_eq.pipewire_backend import build_props_controls_param
-
-REQUIRED_PWG_SYMBOLS = (
-    "Core.new",
-    "Core.load_module",
-    "Core.set_pipewire_property",
-    "Core.sync",
-    "Device.enum_all_params",
-    "Device.enum_params",
-    "Device.enum_params_sync",
-    "Device.new",
-    "Device.sync",
-    "Global.dup_property",
-    "get_library_version",
-    "LinkInfo.get_feedback",
-    "LinkInfo.get_id",
-    "LinkInfo.get_passive",
-    "LinkInfo.new_from_global",
-    "Link.get_state",
-    "Link.new",
-    "Link.sync",
-    "Metadata.new",
-    "Metadata.set",
-    "Metadata.sync",
-    "Node.dup_error",
-    "Node.enum_params_sync",
-    "Node.get_param_infos",
-    "Node.get_state",
-    "Node.new",
-    "Node.set_param",
-    "Node.subscribe_params",
-    "Node.sync",
-    "ParamInfo.dup_name",
-    "ParamInfo.get_id",
-    "Param.new_props_controls",
-    "Registry.new",
-    "Registry.dup_globals_by_interface",
-    "Registry.sync",
-    "RouteInfo.new_from_param",
-    "Stream.new_audio_capture",
-    "Stream.set_deliver_audio_blocks",
-    "Stream.set_pipewire_property",
-)
-
-
-def resolve_symbol(root, dotted_name: str):
-    value = root
-    for part in dotted_name.split("."):
-        value = getattr(value, part)
-    return value
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -80,17 +32,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"expected Pwg {args.expect_version}, got Pwg {actual_version}", file=sys.stderr)
         return 1
 
-    missing: list[str] = []
-    for symbol in REQUIRED_PWG_SYMBOLS:
-        try:
-            resolve_symbol(Pwg, symbol)
-        except Exception as exc:
-            missing.append(f"{symbol}: {exc}")
-
-    if missing:
-        print(f"Pwg {actual_version} is missing symbols required by Mini EQ:", file=sys.stderr)
-        for item in missing:
-            print(f"  {item}", file=sys.stderr)
+    error = pwg_compatibility_error(Pwg, actual_version)
+    if error:
+        print(error, file=sys.stderr)
         return 1
 
     core = Pwg.Core.new()

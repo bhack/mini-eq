@@ -25,5 +25,6 @@ def test_format_headroom_peak_marks_values_above_meter_range() -> None:
 
 
 def test_format_headroom_peak_keeps_safe_margin_positive_text() -> None:
+    assert window_headroom.format_headroom_peak_db(0.0) == "0.0 dB"
     assert window_headroom.format_headroom_peak_db(-6.5) == "6.5 dB"
     assert window_headroom.format_headroom_peak_db(-48.0) == "<12 dB"

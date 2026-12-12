@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import cairo
+import pytest
+
 from tests._mini_eq_imports import import_mini_eq_module
 
 band_fader = import_mini_eq_module("band_fader")
@@ -44,21 +47,33 @@ def test_band_fader_gain_geometry_clamps_to_slider_range() -> None:
     assert fader.gain_to_y(band_fader.GAIN_MAX_DB + 12.0, 10.0, 210.0) == 10.0
     assert fader.gain_to_y(band_fader.GAIN_MIN_DB - 12.0, 10.0, 210.0) == 210.0
     assert fader.gain_to_y(0.0, 10.0, 210.0) == 110.0
-    assert fader.track_bounds(160.0) == (56.0, 128.0)
+    assert fader.track_bounds(164.0) == (50.0, 120.0)
     assert fader.track_bounds(220.0) == (56.0, 176.0)
 
 
-def test_band_fader_compact_labels_fit_small_tiles() -> None:
+@pytest.mark.parametrize("height", [164, 169, 170, 206, 300])
+def test_band_fader_keeps_frequency_and_q_below_the_thumb(height: int) -> None:
     fader, _selected, _gains, _activated = make_fader()
-    fader.frequency = 1200.0
-    fader.q_value = 0.707
+    fader.frequency_label = "19.6 kHz"
+    fader.q_label = "0.71"
     fader.filter_type_label = "Hi-pass"
+    fader.active = True
+    fader.selected = True
+    fader.muted = fader.soloed = fader.solo_active = fader.focused = False
+    fader.is_dark = lambda: False
+    labels = {}
+    fader.draw_text = lambda _cr, text, _x, y, size, *_args, **_kwargs: labels.update({text: (y, size)})
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 72, height)
 
-    assert fader.selected_frequency_label() == "1.2 kHz"
-    assert fader.compact_filter_type_label() == "HP"
-    assert fader.compact_q_label() == "0.71"
-    assert fader.show_q_in_tile(169.0) is False
-    assert fader.show_q_in_tile(170.0) is True
+    fader.on_draw(fader, cairo.Context(surface), 72, height)
+
+    top, bottom = fader.track_bounds(height)
+    assert "3 · HP" in labels
+    frequency_y, frequency_size = labels["19.6 kHz"]
+    q_y, q_size = labels["Q 0.71"]
+    assert labels["+0.0 dB"][0] < top - 8
+    assert bottom + 8 < frequency_y - frequency_size
+    assert frequency_y < q_y - q_size < q_y < height
 
 
 def test_band_fader_accessible_range_values_are_doubles() -> None:
